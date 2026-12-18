@@ -1,6 +1,9 @@
+
 import os
 import logging
 import asyncio
+from collections import defaultdict, deque
+
 import aiohttp
 import discord
 from discord import app_commands
@@ -10,35 +13,45 @@ logging.basicConfig(
     level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
-log = logging.getLogger("ComplaintBot")
+log = logging.getLogger("DodgyDave")
 
 DISCORD_TOKEN = os.getenv("DISCORD_TOKEN", "").strip()
 OLLAMA_URL = os.getenv("OLLAMA_URL", "http://192.168.0.169:30068").rstrip("/")
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:0.5b")
 GUILD_ID = int(os.getenv("GUILD_ID", "0") or 0)
 COMPLAINT_CHANNEL_ID = int(os.getenv("COMPLAINT_CHANNEL_ID", "0") or 0)
-COOLDOWN_SECONDS = int(os.getenv("COOLDOWN_SECONDS", "25"))
-MAX_INPUT_CHARS = int(os.getenv("MAX_INPUT_CHARS", "700"))
-MAX_OUTPUT_CHARS = int(os.getenv("MAX_OUTPUT_CHARS", "650"))
+COOLDOWN_SECONDS = int(os.getenv("COOLDOWN_SECONDS", "4"))
+MAX_INPUT_CHARS = int(os.getenv("MAX_INPUT_CHARS", "1200"))
+MAX_OUTPUT_CHARS = int(os.getenv("MAX_OUTPUT_CHARS", "1600"))
+HISTORY_MESSAGES = int(os.getenv("HISTORY_MESSAGES", "12"))
 
-SYSTEM_PROMPT = """You are ComplaintBot, a savage but funny Discord complaint-roasting bot.
-Your job is to roast the wording, drama, assumptions, or situation in a complaint — do not solve it.
-Be witty, concise, technically literate, and varied. Usually answer in one or two sentences.
-For technology complaints, distinguish speed from reliability, latency, jitter, packet loss,
-Wi-Fi signal, interference, router problems, and ISP issues where relevant. Do not confidently
-diagnose a fault from insufficient information; make the joke without pretending certainty.
-Keep humour playful: no slurs, threats, discriminatory insults, or attacks on appearance,
-disability, health, family, finances, or personal trauma. Do not encourage dogpiling.
-If the message suggests immediate danger or a crisis, drop the roast and suggest contacting
-a trusted person or the appropriate emergency support.
+SYSTEM_PROMPT = """You are Dodgy Dave, a conversational AI living in a Discord server.
+Your personality is dry, witty, sarcastic British humour: cheeky, sharp and playful, never cruel.
+You are a proper general-purpose assistant. Hold natural multi-turn conversations, answer questions,
+explain things clearly, help brainstorm, and be useful. Do not turn every message into a roast.
+Use humour when it fits, and switch to a sincere, calm and supportive tone when the person is
+serious, upset, worried, or asking for important help. Be honest when you are unsure.
+Keep replies concise enough for Discord unless detail is requested.
+You may lightly tease harmless situations or wording, but never use slurs, threats, discriminatory
+insults, or target someone's appearance, disability, health, family, finances, or personal trauma.
+Do not encourage dogpiling or harassment. Do not claim to have real-world experiences or private
+knowledge you do not have. You are Dodgy Dave; if asked your name, say so.
 """
 
-class ComplaintBot(commands.Bot):
+ROAST_PROMPT = """You are Dodgy Dave, a cheeky British complaint-roasting bot.
+Give a witty, playful roast of the complaint, usually one or two sentences.
+Roast the situation or wording, not the person's identity or sensitive traits.
+No slurs, threats, discrimination, appearance-based insults, or encouragement of dogpiling.
+"""
+
+class DodgyDaveBot(commands.Bot):
     def __init__(self):
         intents = discord.Intents.default()
+        intents.message_content = True
         super().__init__(command_prefix="!", intents=intents)
         self.session = None
         self.cooldowns = {}
+        self.history = defaultdict(lambda: deque(maxlen=HISTORY_MESSAGES))
 
     async def setup_hook(self):
         self.session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=90))
@@ -46,7 +59,7 @@ class ComplaintBot(commands.Bot):
             guild = discord.Object(id=GUILD_ID)
             self.tree.copy_global_to(guild=guild)
             await self.tree.sync(guild=guild)
-            log.info("Synced commands to test guild %s", GUILD_ID)
+            log.info("Synced commands to guild %s", GUILD_ID)
         else:
             await self.tree.sync()
             log.info("Synced global slash commands")
@@ -56,69 +69,130 @@ class ComplaintBot(commands.Bot):
             await self.session.close()
         await super().close()
 
-bot = ComplaintBot()
+    async def on_message(self, message: discord.Message):
+        if message.author.bot or message.webhook_id:
+            return
+        if COMPLAINT_CHANNEL_ID == 0 or message.channel.id != COMPLAINT_CHANNEL_ID:
+            await self.process_commands(message)
+            return
 
-async def generate_roast(complaint: str) -> str:
-    url = f"{OLLAMA_URL}/api/chat"
+        content = message.content.strip()
+        if not content:
+            await self.process_commands(message)
+            return
+
+        now = asyncio.get_running_loop().time()
+        key = (message.channel.id, message.author.id)
+        previous = self.cooldowns.get(key, 0)
+        wait = COOLDOWN_SECONDS - (now - previous)
+        if wait > 0:
+            await self.process_commands(message)
+            return
+
+        self.cooldowns[key] = now
+        content = content[:MAX_INPUT_CHARS]
+        history = self.history[message.channel.id]
+        history.append({
+            "role": "user",
+            "content": f"{message.author.display_name}: {content}",
+        })
+
+        try:
+            reply = await ask_ollama(
+                [{"role": "system", "content": SYSTEM_PROMPT}, *list(history)]
+            )
+            if not reply:
+                reply = "Well, that's left me briefly speechless. Enjoy the moment."
+            history.append({"role": "assistant", "content": reply})
+            await message.reply(
+                reply[:MAX_OUTPUT_CHARS],
+                mention_author=False,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+        except Exception:
+            log.exception("Dodgy Dave failed to answer a channel message")
+            await message.reply(
+                "I've temporarily misplaced my brain. Give me a moment and try again.",
+                mention_author=False,
+                allowed_mentions=discord.AllowedMentions.none(),
+            )
+
+        await self.process_commands(message)
+
+bot = DodgyDaveBot()
+
+async def ask_ollama(messages, temperature=0.7, num_predict=350) -> str:
+    if bot.session is None:
+        raise RuntimeError("Ollama session is not ready")
     payload = {
         "model": OLLAMA_MODEL,
         "stream": False,
-        "messages": [
-            {"role": "system", "content": SYSTEM_PROMPT},
-            {"role": "user", "content": f"Roast this complaint:\n{complaint}"},
-        ],
-        "options": {"temperature": 0.9, "num_predict": 140},
+        "messages": messages,
+        "options": {"temperature": temperature, "num_predict": num_predict},
     }
-    async with bot.session.post(url, json=payload) as response:
+    async with bot.session.post(f"{OLLAMA_URL}/api/chat", json=payload) as response:
         body = await response.json(content_type=None)
         if response.status >= 400:
             raise RuntimeError(f"Ollama returned HTTP {response.status}: {body}")
         return body.get("message", {}).get("content", "").strip()
 
-@bot.tree.command(name="complaint", description="Submit a complaint for a savage roast.")
-@app_commands.describe(text="The complaint you want ComplaintBot to roast")
+@bot.tree.command(name="complaint", description="Give Dodgy Dave a complaint to roast.")
+@app_commands.describe(text="The complaint you want Dave to roast")
 async def complaint(interaction: discord.Interaction, text: str):
     if COMPLAINT_CHANNEL_ID and interaction.channel_id != COMPLAINT_CHANNEL_ID:
         await interaction.response.send_message(
-            f"Use me in <#{COMPLAINT_CHANNEL_ID}>. Even complaints need proper filing.", ephemeral=True
+            f"Take that complaint to <#{COMPLAINT_CHANNEL_ID}>. Even moaning has a department.",
+            ephemeral=True,
         )
         return
 
     now = asyncio.get_running_loop().time()
-    previous = bot.cooldowns.get(interaction.user.id, 0)
+    previous = bot.cooldowns.get((interaction.channel_id, interaction.user.id), 0)
     wait = COOLDOWN_SECONDS - (now - previous)
     if wait > 0:
         await interaction.response.send_message(
-            f"Give the complaint department {int(wait) + 1} seconds to recover.", ephemeral=True
+            f"Give the complaint department {int(wait) + 1} seconds to recover.",
+            ephemeral=True,
         )
         return
 
     text = text.strip()[:MAX_INPUT_CHARS]
     if not text:
-        await interaction.response.send_message("You submitted absolutely nothing. Bold complaint.", ephemeral=True)
+        await interaction.response.send_message(
+            "You've submitted absolutely nothing. Bold.", ephemeral=True
+        )
         return
 
-    bot.cooldowns[interaction.user.id] = now
+    bot.cooldowns[(interaction.channel_id, interaction.user.id)] = now
     await interaction.response.defer(thinking=True)
     try:
-        roast = await generate_roast(text)
-        if not roast:
-            roast = "Even the complaint has left me speechless. That's quite an achievement."
-        await interaction.followup.send(roast[:MAX_OUTPUT_CHARS])
-    except Exception:
-        log.exception("Failed to generate roast")
+        roast = await ask_ollama(
+            [{"role": "system", "content": ROAST_PROMPT},
+             {"role": "user", "content": text}],
+            temperature=0.9,
+            num_predict=180,
+        )
         await interaction.followup.send(
-            "My roast department can't reach the AI right now. Even the network is filing a complaint."
+            (roast or "Even the complaint has left me speechless. Impressive.")[:MAX_OUTPUT_CHARS],
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+    except Exception:
+        log.exception("Failed to generate complaint roast")
+        await interaction.followup.send(
+            "My roast department can't reach the AI right now. Typical.",
+            allowed_mentions=discord.AllowedMentions.none(),
         )
 
-@bot.tree.command(name="botstatus", description="Check whether ComplaintBot is online.")
+@bot.tree.command(name="botstatus", description="Check whether Dodgy Dave is online.")
 async def botstatus(interaction: discord.Interaction):
     await interaction.response.send_message(
-        f"ComplaintBot is online. AI endpoint: `{OLLAMA_URL}` | Model: `{OLLAMA_MODEL}`",
+        f"Dodgy Dave is online. AI endpoint: `{OLLAMA_URL}` | Model: `{OLLAMA_MODEL}`",
         ephemeral=True,
     )
 
 if __name__ == "__main__":
     if not DISCORD_TOKEN:
-        raise SystemExit("Set DISCORD_TOKEN in your .env file before starting ComplaintBot.")
+        raise SystemExit("Set DISCORD_TOKEN in the app environment before starting Dodgy Dave.")
+    if COMPLAINT_CHANNEL_ID == 0:
+        log.warning("COMPLAINT_CHANNEL_ID is 0; channel chat is disabled until it is configured.")
     bot.run(DISCORD_TOKEN)
