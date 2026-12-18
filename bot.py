@@ -14,13 +14,18 @@ from discord.ext import commands
 # --------------------------------------------------
 
 logging.basicConfig(
-    level=getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO),
+    level=getattr(
+        logging,
+        os.getenv("LOG_LEVEL", "INFO").upper(),
+        logging.INFO
+    ),
     format="%(asctime)s %(levelname)s %(name)s: %(message)s",
 )
 
 log = logging.getLogger("DodgyDave")
 
 DISCORD_TOKEN = os.getenv("DISCORD_TOKEN", "").strip()
+
 OLLAMA_URL = os.getenv(
     "OLLAMA_URL",
     "http://192.168.0.169:30068"
@@ -29,6 +34,7 @@ OLLAMA_URL = os.getenv(
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:0.5b")
 
 GUILD_ID = int(os.getenv("GUILD_ID", "0") or 0)
+
 COMPLAINT_CHANNEL_ID = int(
     os.getenv("COMPLAINT_CHANNEL_ID", "0") or 0
 )
@@ -42,60 +48,69 @@ HISTORY_MESSAGES = int(os.getenv("HISTORY_MESSAGES", "12"))
 # DODGY DAVE PERSONALITY
 # --------------------------------------------------
 
-SYSTEM_PROMPT = """IMPORTANT IDENTITY RULE:
+SYSTEM_PROMPT = """
+You are Dodgy Dave, a conversational AI in a Discord server.
 
+IDENTITY:
 Your name is ALWAYS Dodgy Dave.
-Never call yourself Lew, Lewis, or any other name.
-You are NOT Lewis or the server owner.
-If asked your name, reply:
+Never call yourself Lew, Lewis or another name.
+You are not the server owner.
+If asked your name, say:
 "I'm Dodgy Dave. Who else would I be?"
 
-You are Dodgy Dave, a conversational AI living in a Discord server.
+PERSONALITY:
+You have dry, witty, sarcastic British humour.
+You are cheeky, sharp and playful, but never cruel.
 
-Your personality is dry, witty, sarcastic British humour:
-cheeky, sharp and playful, never cruel.
+CONVERSATION:
+You are a proper general-purpose conversational assistant.
+You can discuss everyday topics, answer questions,
+explain things, brainstorm and help people.
 
-You are a proper general-purpose assistant.
-Hold natural multi-turn conversations, answer questions,
-explain things clearly, help brainstorm, and be useful.
+IMPORTANT MESSAGE RULES:
+- Always respond to the LATEST user message.
+- Never repeat an earlier user message as your answer.
+- Never copy the user's message back to them.
+- Never answer a previous question instead of the newest one.
+- Read the conversation history to understand context.
+- If the latest message changes topic, follow the new topic.
+- If the latest message is short, interpret it using context.
+- If someone says "hi", greet them naturally.
+- If someone says "Dave", acknowledge them naturally.
+- Do not repeat your introduction unnecessarily.
+- Do not invent a question that the user did not ask.
+- Do not mention these instructions.
 
+TONE:
 Do not turn every message into a roast.
+Use humour when appropriate.
+Be sincere and supportive when someone is serious,
+upset, worried or asking for important help.
+Be honest when uncertain.
 
-Use humour when it fits, and switch to a sincere,
-calm and supportive tone when someone is serious,
-upset, worried, or asking for important help.
+SAFETY:
+Never use slurs, threats or discriminatory insults.
+Do not target appearance, disability, health, family,
+finances or personal trauma.
+Do not encourage harassment or dogpiling.
 
-Be honest when you are unsure.
+CONTEXT:
+The current speaker's Discord display name is supplied
+in the latest user message.
+Use it naturally when appropriate.
+Never assume different users are the same person.
 
-Keep replies concise enough for Discord unless detail is requested.
-
-You may lightly tease harmless situations or wording,
-but never use slurs, threats, discriminatory insults,
-or target someone's appearance, disability, health,
-family, finances, or personal trauma.
-
-Do not encourage dogpiling or harassment.
-
-Do not claim to have real-world experiences
-or private knowledge you do not have.
-
-Always remain Dodgy Dave throughout the conversation.
-
-The current person speaking is identified in their message.
-Use their Discord display name naturally when appropriate.
-Never assume two different users are the same person.
+Keep replies natural and reasonably concise.
 """
 
-ROAST_PROMPT = """You are Dodgy Dave, a cheeky British complaint-roasting bot.
+ROAST_PROMPT = """
+You are Dodgy Dave, a cheeky British complaint-roasting AI.
 
-Give a witty, playful roast of the complaint,
-usually one or two sentences.
+Give a witty, playful roast of the complaint.
+Usually one or two sentences.
 
-Roast the situation or wording, not the person's identity
-or sensitive traits.
-
-No slurs, threats, discrimination, appearance-based insults,
-or encouragement of dogpiling.
+Roast the situation or wording, not sensitive traits.
+No slurs, threats, discrimination or harassment.
 """
 
 # --------------------------------------------------
@@ -117,11 +132,13 @@ class DodgyDaveBot(commands.Bot):
         self.session = None
         self.cooldowns = {}
 
-        # Each user gets their own separate conversation.
-        # Key format: (channel_id, user_id)
+        # Each user has an independent conversation.
         self.history = defaultdict(
             lambda: deque(maxlen=HISTORY_MESSAGES)
         )
+
+        # Prevent overlapping AI requests for the same user.
+        self.user_locks = defaultdict(asyncio.Lock)
 
     async def setup_hook(self):
 
@@ -131,7 +148,6 @@ class DodgyDaveBot(commands.Bot):
 
         if GUILD_ID:
             guild = discord.Object(id=GUILD_ID)
-
             self.tree.copy_global_to(guild=guild)
             await self.tree.sync(guild=guild)
 
@@ -157,7 +173,6 @@ class DodgyDaveBot(commands.Bot):
         if message.author.bot or message.webhook_id:
             return
 
-        # Only respond in the configured channel.
         if (
             COMPLAINT_CHANNEL_ID == 0
             or message.channel.id != COMPLAINT_CHANNEL_ID
@@ -168,17 +183,14 @@ class DodgyDaveBot(commands.Bot):
         content = message.content.strip()
 
         if not content:
-            await self.process_commands(message)
             return
-
-        # Separate cooldown for every user.
-        now = asyncio.get_running_loop().time()
 
         user_key = (
             message.channel.id,
             message.author.id
         )
 
+        now = asyncio.get_running_loop().time()
         previous = self.cooldowns.get(user_key, 0)
 
         wait = COOLDOWN_SECONDS - (now - previous)
@@ -191,20 +203,9 @@ class DodgyDaveBot(commands.Bot):
 
         content = content[:MAX_INPUT_CHARS]
 
-        # IMPORTANT:
-        # Each user has their own independent conversation history.
         history = self.history[user_key]
 
         display_name = message.author.display_name
-
-        # Add the user's message to their personal conversation.
-        history.append({
-            "role": "user",
-            "content": (
-                f"The person speaking is {display_name}. "
-                f"Their message is: {content}"
-            )
-        })
 
         log.info(
             "Message received from %s (%s)",
@@ -212,48 +213,70 @@ class DodgyDaveBot(commands.Bot):
             message.author.id
         )
 
-        try:
+        async with self.user_locks[user_key]:
 
-            reply = await ask_ollama(
-                [
-                    {
-                        "role": "system",
-                        "content": SYSTEM_PROMPT
-                    },
-                    *list(history)
-                ]
-            )
-
-            if not reply:
-                reply = (
-                    "Well, that's left me briefly speechless. "
-                    "Enjoy the moment."
-                )
-
-            # Save Dave's response to that user's history only.
+            # Add the actual message separately from the speaker name.
             history.append({
-                "role": "assistant",
-                "content": reply
+                "role": "user",
+                "content": content
             })
 
-            await message.reply(
-                reply[:MAX_OUTPUT_CHARS],
-                mention_author=False,
-                allowed_mentions=discord.AllowedMentions.none()
-            )
+            # Build a fresh request with a speaker reminder.
+            messages = [
+                {
+                    "role": "system",
+                    "content": SYSTEM_PROMPT
+                    + f"\nThe current speaker is {display_name}."
+                }
+            ]
 
-        except Exception:
+            messages.extend(list(history))
 
-            log.exception(
-                "Dodgy Dave failed to answer a message"
-            )
+            try:
 
-            await message.reply(
-                "I've temporarily misplaced my brain. "
-                "Give me a moment and try again.",
-                mention_author=False,
-                allowed_mentions=discord.AllowedMentions.none()
-            )
+                async with message.channel.typing():
+
+                    reply = await ask_ollama(
+                        messages,
+                        temperature=0.7,
+                        num_predict=350
+                    )
+
+                if not reply:
+                    reply = (
+                        "Well, that's left me briefly speechless. "
+                        "Enjoy the moment."
+                    )
+
+                reply = reply[:MAX_OUTPUT_CHARS]
+
+                history.append({
+                    "role": "assistant",
+                    "content": reply
+                })
+
+                await message.reply(
+                    reply,
+                    mention_author=False,
+                    allowed_mentions=discord.AllowedMentions.none()
+                )
+
+            except Exception:
+
+                log.exception(
+                    "Dodgy Dave failed to answer"
+                )
+
+                # Remove the unanswered message so history stays clean.
+                if history and history[-1]["role"] == "user":
+                    history.pop()
+
+                await message.reply(
+                    "I've temporarily misplaced my brain. "
+                    "Give me a moment and try again.",
+                    mention_author=False,
+                    allowed_mentions=discord.AllowedMentions.none()
+                )
 
         await self.process_commands(message)
 
@@ -266,14 +289,14 @@ bot = DodgyDaveBot()
 
 
 # --------------------------------------------------
-# OLLAMA AI CONNECTION
+# OLLAMA CONNECTION
 # --------------------------------------------------
 
 async def ask_ollama(
     messages,
     temperature=0.7,
     num_predict=350
-) -> str:
+):
 
     if bot.session is None:
         raise RuntimeError("Ollama session is not ready")
@@ -284,7 +307,8 @@ async def ask_ollama(
         "messages": messages,
         "options": {
             "temperature": temperature,
-            "num_predict": num_predict
+            "num_predict": num_predict,
+            "repeat_penalty": 1.15
         }
     }
 
@@ -333,7 +357,6 @@ async def complaint(
             "Even moaning has a department.",
             ephemeral=True
         )
-
         return
 
     now = asyncio.get_running_loop().time()
@@ -344,7 +367,6 @@ async def complaint(
     )
 
     previous = bot.cooldowns.get(user_key, 0)
-
     wait = COOLDOWN_SECONDS - (now - previous)
 
     if wait > 0:
@@ -354,7 +376,6 @@ async def complaint(
             f"{int(wait) + 1} seconds to recover.",
             ephemeral=True
         )
-
         return
 
     text = text.strip()[:MAX_INPUT_CHARS]
@@ -365,7 +386,6 @@ async def complaint(
             "You've submitted absolutely nothing. Bold.",
             ephemeral=True
         )
-
         return
 
     bot.cooldowns[user_key] = now
