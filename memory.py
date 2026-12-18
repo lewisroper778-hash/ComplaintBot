@@ -274,14 +274,15 @@ class ConversationMemory:
     def prompt_history(self, key, query, max_messages, *, factual=False, profile_enabled=False):
         """Separate unverified prior answers from user statements.
 
-        Profile declarations are omitted when the structured profile is active:
+        Name declarations are always omitted; other profile declarations are omitted when the structured profile is active:
         its latest value (or deletion) is authoritative. Raw history is retained
         until the user explicitly deletes it.
         """
         rows = self.relevant(key, query, max_messages)
         history, user_context = [], []
         for user, assistant in zip(rows[::2], rows[1::2]):
-            if companion_declaration(user["content"]) or (profile_enabled and extract_fact(user["content"])):
+            fact = extract_fact(user["content"])
+            if companion_declaration(user["content"]) or (fact and (profile_enabled or fact[0] == "name")):
                 continue
             if factual:
                 user_context.append(user["content"][:400])
