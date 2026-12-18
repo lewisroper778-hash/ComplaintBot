@@ -61,6 +61,29 @@ class ConversationMemoryTests(unittest.TestCase):
         self.memory.append(self.key, text, "reply")
         self.assertEqual(self.memory.recent(self.key, 2)[0]["content"], text)
 
+    def test_relevant_retrieval_scoped_ranked_and_ordered(self):
+        self.memory.append(self.key, "My favourite aircraft is the A321", "Nice!")
+        self.memory.append(self.key, "I like coffee", "Good choice")
+        self.memory.append(self.key, "My favourite aircraft livery is blue", "Lovely")
+        self.memory.append((100, 201), "My favourite aircraft is secret", "Secret")
+        self.memory.append((101, 200), "My favourite aircraft is private", "Private")
+        self.assertEqual([m["content"] for m in self.memory.relevant(
+            self.key, "What is my favourite aircraft?", 4)], [
+                "My favourite aircraft is the A321", "Nice!",
+                "My favourite aircraft livery is blue", "Lovely"])
+        self.assertEqual(self.memory.relevant(self.key, "Hello", 4), [])
+        self.assertEqual(self.memory.relevant(self.key, "favourite aircraft", 1), [])
+        self.assertEqual(self.memory.relevant(self.key, "favourite aircraft", 4, 1)[0]["content"],
+                         "My favourite aircraft livery is blue")
+        self.memory.forget(self.key)
+        self.assertEqual(self.memory.relevant(self.key, "favourite aircraft", 4), [])
+
+    def test_followup_gets_latest_complete_exchange(self):
+        self.memory.append(self.key, "I like planes", "Which one?")
+        self.memory.append(self.key, "Airbus A321", "Nice!")
+        self.assertEqual([m["content"] for m in self.memory.relevant(
+            self.key, "Tell me more", 2)], ["Airbus A321", "Nice!"])
+
     def test_concurrent_writes(self):
         with ThreadPoolExecutor(max_workers=4) as pool:
             list(pool.map(lambda i: self.memory.append(self.key, str(i), "reply"), range(20)))
@@ -73,3 +96,4 @@ class ConversationMemoryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
