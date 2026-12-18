@@ -5,6 +5,8 @@ import os
 import re
 from dataclasses import dataclass
 
+from reply_format import finish_generation
+
 log = logging.getLogger(__name__)
 
 
@@ -196,7 +198,7 @@ class OllamaClient:
                         )
                         if body.get("done_reason") == "length":
                             # Avoid silently presenting truncated output as complete.
-                            reply += "\n\n*(Reply reached my length limit.)*"
+                            reply = finish_generation(reply)
                         return reply
             except TimeoutError:
                 raise InferenceError("timeout") from None
@@ -206,4 +208,5 @@ class OllamaClient:
             if acquired:
                 self._slots.release()
             self._admitted -= 1
+
 
