@@ -4,6 +4,7 @@ from dataclasses import dataclass
 
 from personality import social_banter
 from entertainment import game_request
+from instant_banter import instant_intent
 
 SYSTEM_PROMPT = (
     "You are Dodgy Dave, a friendly British Discord assistant, not the server owner. "
@@ -57,7 +58,7 @@ def chat_policy(text):
         return ChatPolicy(0.8, 500 if "story" in text.lower() else 240, True, "creative")
     if re.fullmatch(r"(?:what(?:'s| is| was) (?:our|my|the) (?:running|inside|old) joke|remember (?:that|our) (?:funny moment|running joke|inside joke)|i disagree(?: with you)?)[.!?]*", text, re.I):
         return ChatPolicy(0.68, 180, True, "chat")
-    if social_banter(text):
+    if social_banter(text) or instant_intent(text):
         return ChatPolicy(0.72, 100, True, "chat")
     if _CREATIVE.search(text):
         return ChatPolicy(0.8, 1200 if re.search(r"\b(?:story|fiction)\b", text, re.I) else 400, True, "creative")
