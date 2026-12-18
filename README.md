@@ -6,7 +6,7 @@ A Discord conversational and complaint-roasting bot that uses your existing Olla
 
 It connects to the Ollama service already running on your network:
 - URL: `http://YOUR_OLLAMA_HOST:YOUR_OLLAMA_PORT`
-- Model: `qwen2.5:1.5b`
+- Model: `llama3.2:3b` (explicit Qwen model overrides remain supported)
 
 Change `OLLAMA_URL` if your NAS address or published Ollama port changes. Keep Ollama on your trusted LAN; do not expose its API directly to the public internet.
 
@@ -25,7 +25,7 @@ Copy `.env.example` to `.env` and add your Discord bot token.
 
 Set:
 - `OLLAMA_URL=http://YOUR_OLLAMA_HOST:YOUR_OLLAMA_PORT`
-- `OLLAMA_MODEL=qwen2.5:1.5b`
+- `OLLAMA_MODEL=llama3.2:3b`
 
 Optional: set `GUILD_ID` to your Discord server ID while testing. Set `COMPLAINT_CHANNEL_ID` to enable conversational chat in that channel and restrict /complaint to it. With `0`, conversational chat is disabled and /complaint is unrestricted.
 
@@ -71,7 +71,33 @@ Global slash-command registration can take a little while. Setting `GUILD_ID` ma
 
 Run `python -m unittest discover -s tests -v` from the project directory. Tests cover consent-based profiles, scoped memory isolation, retrieval and deletion, tone and reply context, streaming/continuation and message splitting, arithmetic safety and regression cases, request routing, mocked research providers and grounded-answer fallback, response limits, and mocked Ollama responses (including timings and resource limits). They use temporary databases and do not require a Discord token or a live Ollama instance.
 
-## Dodgy Dave 4.2 — Hybrid Personality Engine
+## Dodgy Dave 4.3 — Llama Edition
+
+Default model: `llama3.2:3b` (text only). Existing explicit `OLLAMA_MODEL` settings override this; no automatic fallback loads a second model. Qwen2.5 3B and 1.5B remain selectable. The current CPU defaults are four threads, 4096 context tokens, zero GPU layers, one inference slot, 300 seconds total generation timeout, and 30-minute keep-alive. Existing environment overrides are respected.
+
+On the TrueNAS host shell (adjust the container name if different):
+
+```sh
+sudo docker exec -it ix-ollama-ollama-1 ollama pull llama3.2:3b
+sudo docker exec ix-ollama-ollama-1 ollama list
+```
+
+Before switching the bot, optionally benchmark on the same host. Avoid overlapping benchmark requests with Discord traffic; unload other loaded models if RAM is tight.
+
+```sh
+sudo docker exec -it ix-ollama-ollama-1 ollama run llama3.2:3b --verbose "Explain why aeroplanes fly in three short sentences."
+```
+
+After release approval, edit ComplaintBot in the TrueNAS Apps WebUI to use the approved image and set `OLLAMA_MODEL=llama3.2:3b`. Leave the existing `/data` mount, database, tokens and research settings unchanged. Ollama's model store must be persistent too: use a separate dataset from ComplaintBot's private database. Do not remove or move the existing database during this upgrade. Confirm the model, **Dodgy Dave 4.3** and **Streaming: True** in `/botstatus`. To return to Qwen, select a downloaded model such as `qwen2.5:3b` in that same environment setting.
+
+- The Llama text family uses an abbreviated system prompt, compact nonempty context, top-p 0.9, top-k 40 and repeat penalty 1.1 for both buffered and live generation. Casual conversation, creative requests and complaints use temperature 0.85; serious, clean and technical turns stay at most 0.3, factual chat 0.1, structured research and maths 0.0. Qwen keeps its existing sampling and prompt. No changes to research validation, calculator, memory schema or commands.
+- Llama 3.2 and Qwen2.5 text models support throttled sentence-level streaming with one bounded continuation, repetition detection, reasoning-tag filtering and Discord splitting; unknown/thinking models remain preview-disabled. Streaming diagnostics include model, temperature, prompt/output tokens and generation speed.
+- Local banter recognises narrowly matched colloquial misspellings, e.g. "dave, your a muppet", "how r u mate?", "wot you doing", and "alrite Dave". Mixed or substantive messages still go through normal routing. Stronger varied British replies and consented comebacks avoid repeating recent lines; without consent, insults directed at Dave get situational or self-deprecating responses. Your existing individual opt-out, serious-context checks and profanity levels take precedence.
+- Try a greeting, a typo-heavy comeback, a consensual roast, an opt-out, a serious message, an arithmetic question, a factual question with sources, and a longer response. Confirm memory survives a restart and stays isolated. No new dependencies or commands, no database migration, no voice or images.
+
+Model sampling and prompt changes are tuning choices, not guarantees of faster generation or better factual accuracy. The regression tests use mocked Ollama responses and Discord interactions; benchmark real response quality, RAM and token rates on the NAS before deciding to keep Llama. For instant banter, replies do not require either model.
+
+## Dodgy Dave 4.2 — Hybrid Personality Engine (historical)
 
 Ordinary Discord chat now has a narrow, authored fast path for greetings (including "Alright Dave, you dodgy bastard!"), check-ins, banter aimed at Dave, explicit self-roast requests, gaming wins/losses, thanks, goodnights and a few playful AI questions. It uses short, independently written British replies in clean, moderate and strong profanity tiers. It does **not** send those requests to Ollama or web search. Real questions, longer mixed requests, stories and unrecognised chat keep the existing AI pipeline.
 
@@ -168,11 +194,11 @@ Run `python -m unittest discover -s tests -v`. Regression tests use mocked web p
 
 ## Dave 3.0: accuracy and CPU-friendly Qwen2.5 1.5B
 
-The default is now `qwen2.5:1.5b`, matching the recommended TrueNAS model; an explicit `OLLAMA_MODEL` still overrides it. Download it in Ollama before switching if needed. This update does not install or change Ollama itself. Defaults for the i7-6700 / 12 GB RAM / GT 710:
+Dave 3.0 originally defaulted to `qwen2.5:1.5b`; Dave 4.3 defaults to Llama 3.2 3B. An explicit `OLLAMA_MODEL` still overrides it. Download the desired model in Ollama before switching. Current defaults for the i7-6700 / 12 GB RAM / GT 710:
 
 | ComplaintBot variable | Default | Purpose |
 | --- | --- | --- |
-| OLLAMA_TIMEOUT_SECONDS | 180 | Maximum HTTP inference duration |
+| OLLAMA_TIMEOUT_SECONDS | 300 | Maximum HTTP inference duration |
 | OLLAMA_NUM_CTX | 4096 | Context size in tokens |
 | OLLAMA_KEEP_ALIVE | 30m | Model stays loaded after a request |
 | OLLAMA_CONCURRENCY | 1 | Simultaneous requests from this bot |
@@ -210,7 +236,7 @@ A bounded extractive recap of the most recent four same-user messages (up to 120
 
 Normal chat now uses Ollama NDJSON streaming. For Qwen2.5, the bot may publish a completed-sentence preview and edit it at most once every 2.5 seconds, with mentions disabled. Other model families are buffered; potential reasoning tags disable previews and the final answer is filtered. Separate thinking fields never enter output. The model may still emit unmarked reasoning, so disable previews if you observe unwanted text. Research and complaint responses remain buffered (research must validate evidence before display).
 
-If Ollama reports a token limit, Dave attempts at most one continuation (up to 240 tokens) using a bounded original request plus answer tail, sharing the same inference slot and 180-second default total generation deadline. Repeated-tail detection and overlap removal are heuristic. If the model is interrupted, loops or exhausts both budgets, an explicit notice is shown; no indefinite retries. Longer messages split into multiple Discord messages, preferring paragraph/sentence/word boundaries and respecting UTF-16 length. No ordinary-chat slicing at the old MAX_OUTPUT_CHARS limit. Research and complaint still use that setting and their existing bounded output path.
+If Ollama reports a token limit, Dave attempts at most one continuation (up to 240 tokens) using a bounded original request plus answer tail, sharing the same inference slot and 300-second default total generation deadline (4.3). Repeated-tail detection and overlap removal are heuristic. If the model is interrupted, loops or exhausts both budgets, an explicit notice is shown; no indefinite retries. Longer messages split into multiple Discord messages, preferring paragraph/sentence/word boundaries and respecting UTF-16 length. No ordinary-chat slicing at the old MAX_OUTPUT_CHARS limit. Research and complaint still use that setting and their existing bounded output path.
 
 | Environment variable | Default | Purpose |
 | --- | --- | --- |

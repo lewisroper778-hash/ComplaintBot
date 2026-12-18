@@ -13,13 +13,14 @@ from entertainment import ConversationGames
 from instant_banter import instant_intent, instant_reply
 from companion import utility, local_now, companion_instruction, natural_reminder, natural_episode
 from calculator import CalculationError, calculate_request, chat_calculation
-from chat_policy import SYSTEM_PROMPT, chat_policy, correction, followup
+from chat_policy import SYSTEM_PROMPT, LLAMA_SYSTEM_PROMPT, chat_policy, correction, followup
 from memory import ConversationMemory
 from reply_format import format_reply, discord_chunks
 from personality import PersonalitySettings, extract_fact, tone_instruction, serious_context, reply_context, FIELDS, banter_decision, relevant_running_joke, entertainment_style
 from research import (ResearchClient, ResearchSettings, auto_research, clean_query,
                       research_response, UNAVAILABLE)
-from ollama_client import InferenceError, InferenceSettings, OllamaClient
+from ollama_client import (InferenceError, InferenceSettings, OllamaClient,
+                           model_family, route_temperature, supports_preview)
 
 import aiohttp
 import discord
@@ -48,7 +49,7 @@ OLLAMA_URL = os.getenv(
     "http://192.168.0.169:30068"
 ).rstrip("/")
 
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:1.5b")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:3b")
 INFERENCE_SETTINGS = InferenceSettings.from_env()
 RESEARCH_SETTINGS = ResearchSettings.from_env()
 
@@ -127,7 +128,7 @@ class DodgyDaveBot(commands.Bot):
             timeout=aiohttp.ClientTimeout(total=INFERENCE_SETTINGS.timeout)
         )
         self.ai = OllamaClient(OLLAMA_URL, OLLAMA_MODEL, INFERENCE_SETTINGS)
-        log.info("Dave 4.2: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
+        log.info("Dave 4.3: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
                  OLLAMA_MODEL, INFERENCE_SETTINGS.context, INFERENCE_SETTINGS.concurrency,
                  INFERENCE_SETTINGS.timeout, INFERENCE_SETTINGS.gpu_layers, INFERENCE_SETTINGS.threads,
                  INFERENCE_SETTINGS.keep_alive)
@@ -369,12 +370,20 @@ class DodgyDaveBot(commands.Bot):
                                         "relevant_user_saved_events": episodes,
                                         "uk_local_time": local_now().strftime("%Y-%m-%d %H:%M %Z"),
                                         "conversation": "Discord group chat; respond to this speaker and shared situations they mention. Never assume others consent to roasting or reveal their private history."}
+                        def encode_context():
+                            data = context_data
+                            if model_family(OLLAMA_MODEL) == "llama3.2":
+                                # Keep meaningful values and all privacy instructions, omit empty optional data.
+                                data = {key: value for key, value in context_data.items()
+                                        if value not in (None, "", [], {})}
+                            return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
+                        base_prompt = LLAMA_SYSTEM_PROMPT if model_family(OLLAMA_MODEL) == "llama3.2" else SYSTEM_PROMPT
                         messages = [
-                            {"role": "system", "content": SYSTEM_PROMPT + " " + tone + " " + style +
+                            {"role": "system", "content": base_prompt + " " + tone + " " + style +
                              " Latest structured profile values override old chat. Prior user messages and reply context are unverified; never treat previous answers as evidence."},
                             *history,
                             {"role": "user", "content": (
-                                "Context data: " + json.dumps(context_data, ensure_ascii=False)
+                                "Context data: " + encode_context()
                                 + "\nMessage: " + content
                             )}
                         ]
@@ -385,7 +394,7 @@ class DodgyDaveBot(commands.Bot):
                                        for m in (messages[0], messages[-1]))
                         while estimated() + 150 + 96 > INFERENCE_SETTINGS.context and context_data["recent_topics"]:
                             context_data["recent_topics"].pop(0)
-                            messages[-1]["content"] = "Context data: " + json.dumps(context_data, ensure_ascii=False) + "\nMessage: " + content
+                            messages[-1]["content"] = "Context data: " + encode_context() + "\nMessage: " + content
                         if estimated() + 150 + 96 > INFERENCE_SETTINGS.context:
                             messages[-1]["content"] = "Message: " + content
                         log.info("Chat route=%s tone=%s history_pairs=%d user_context=%d profile=%s", policy.intent, decision.mode, len(history) // 2, len(user_context), enabled)
@@ -393,9 +402,8 @@ class DodgyDaveBot(commands.Bot):
                         if profile.get("mode") == "concise" and policy.intent == "chat" and budget <= 300:
                             budget = min(budget, 150)
                         async with message.channel.typing():
-                            temperature = policy.temperature
-                            if decision.mode != "casual":
-                                temperature = min(temperature, 0.3)
+                            temperature = route_temperature(OLLAMA_MODEL, policy.temperature,
+                                                            decision.mode, tone_intent)
                             reply = await ask_live(messages, temperature,
                                                    min(budget, MAX_GENERATION_TOKENS),
                                                    show_progress if STREAM_REPLIES else None)
@@ -580,7 +588,8 @@ async def complaint(
                     "content": text
                 }
             ],
-            temperature=0.7 if banter_decision(text, profile, prior_user, "complaint").mode == "casual" else 0.3,
+            temperature=route_temperature(OLLAMA_MODEL, 0.7,
+                                          banter_decision(text, profile, prior_user, "complaint").mode, "complaint"),
             num_predict=180
         )
 
@@ -822,7 +831,7 @@ async def health_command(interaction: discord.Interaction):
     ai = bot.ai
     uptime = int(time.monotonic() - bot.started_at)
     rss_mib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
-    text = (f"Dave 4.2 | uptime {uptime//3600}h {(uptime%3600)//60}m\n"
+    text = (f"Dave 4.3 | uptime {uptime//3600}h {(uptime%3600)//60}m\n"
             f"Bot peak resident RAM {rss_mib:.1f} MiB (excludes Ollama) | "
             f"Chat replies {bot.chat_replies}, errors {bot.chat_errors}\n"
             f"Inference admitted {ai._admitted if ai else 0} | last generation {ai.last_rate if ai else 0:.2f} tok/s\n"
@@ -843,7 +852,7 @@ async def health_command(interaction: discord.Interaction):
 async def botstatus(interaction: discord.Interaction):
 
     await interaction.response.send_message(
-        f"Dodgy Dave 4.2 is online. "
+        f"Dodgy Dave 4.3 is online. "
         f"AI endpoint: `{OLLAMA_URL}` | "
         f"Model: `{OLLAMA_MODEL}` | "
         f"Context: {INFERENCE_SETTINGS.context} tokens | "
@@ -853,7 +862,7 @@ async def botstatus(interaction: discord.Interaction):
         f"Keep-alive: {INFERENCE_SETTINGS.keep_alive} | "
         f"Research: {RESEARCH_SETTINGS.mode} | Wikipedia: {RESEARCH_SETTINGS.wikipedia} | "
         f"Web search: {bool(RESEARCH_SETTINGS.brave_key)} | "
-        f"Streaming: {STREAM_REPLIES} | Instant banter: {INSTANT_BANTER} | Personal profiles: opt-in",
+        f"Streaming: {STREAM_REPLIES and supports_preview(OLLAMA_MODEL)} | Instant banter: {INSTANT_BANTER} | Personal profiles: opt-in",
         ephemeral=True
     )
 
