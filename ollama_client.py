@@ -125,8 +125,11 @@ class OllamaClient:
         self.settings = settings
         self._slots = asyncio.Semaphore(settings.concurrency)
         self._admitted = 0
+        self.last_rate = 0.0
+        self.completed = 0
+        self.failures = 0
 
-    async def chat(self, session, messages, temperature=0.2, num_predict=200):
+    async def chat(self, session, messages, temperature=0.2, num_predict=200, response_format=None):
         config = self.settings
         # No await between checking and incrementing: atomic within one event loop.
         if self._admitted >= config.concurrency + config.queue_size:
@@ -156,6 +159,8 @@ class OllamaClient:
                     "num_thread": config.threads,
                 },
             }
+            if response_format is not None:
+                payload["format"] = response_format
             started = asyncio.get_running_loop().time()
             try:
                 async with asyncio.timeout(config.timeout):
@@ -197,6 +202,8 @@ class OllamaClient:
                             temperature,
                             body.get("done_reason") if body.get("done_reason") in ("stop", "length") else "other"
                         )
+                        self.last_rate = token_rate(body)
+                        self.completed += 1
                         if body.get("done_reason") == "length":
                             # Avoid silently presenting truncated output as complete.
                             reply = finish_generation(reply)
@@ -205,6 +212,9 @@ class OllamaClient:
                 raise InferenceError("timeout") from None
             except OSError:
                 raise InferenceError("connection") from None
+        except InferenceError:
+            self.failures += 1
+            raise
         finally:
             if acquired:
                 self._slots.release()
@@ -328,6 +338,7 @@ class OllamaClient:
                                 reason = "length" if body.get("done_reason") == "length" else "stop"
                                 saw_done = True
                                 combined = current
+                                self.last_rate = token_rate(body)
                                 log.info("Ollama stream attempt=%d done_reason=%s output_tokens=%d generation=%.2f tok/s",
                                          attempt + 1, reason, metric(body, "eval_count"), token_rate(body))
                                 break
@@ -364,6 +375,9 @@ class OllamaClient:
             self._admitted -= 1
         if not combined:
             raise InferenceError("empty")
+        self.completed += 1
+        if reason == "interrupted":
+            self.failures += 1
         if reason == "repeat":
             return combined + "\n\n*(Stopped a repeated phrase.)*"
         if reason == "length":

@@ -3,10 +3,15 @@ import os
 import json
 import logging
 import asyncio
+import time
+import resource
+import re
+from contextlib import suppress
 from collections import defaultdict, OrderedDict
 
+from companion import utility, local_now, companion_instruction, natural_reminder, natural_episode
 from calculator import CalculationError, calculate_request, chat_calculation
-from chat_policy import SYSTEM_PROMPT, chat_policy, correction
+from chat_policy import SYSTEM_PROMPT, chat_policy, correction, followup
 from memory import ConversationMemory
 from reply_format import format_reply, discord_chunks
 from personality import PersonalitySettings, extract_fact, tone_instruction, serious_context, reply_context, FIELDS
@@ -98,6 +103,10 @@ class DodgyDaveBot(commands.Bot):
         self.research = ResearchClient(RESEARCH_SETTINGS)
         self.cooldowns = {}
         self.reply_owners = OrderedDict()
+        self.started_at = time.monotonic()
+        self.reminder_task = None
+        self.chat_errors = 0
+        self.chat_replies = 0
 
         # Conversations persist on disk, isolated by channel and user.
         self.memory = ConversationMemory(MEMORY_DB_PATH)
@@ -114,7 +123,7 @@ class DodgyDaveBot(commands.Bot):
             timeout=aiohttp.ClientTimeout(total=INFERENCE_SETTINGS.timeout)
         )
         self.ai = OllamaClient(OLLAMA_URL, OLLAMA_MODEL, INFERENCE_SETTINGS)
-        log.info("Dave 3.1.1: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
+        log.info("Dave 4.0: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
                  OLLAMA_MODEL, INFERENCE_SETTINGS.context, INFERENCE_SETTINGS.concurrency,
                  INFERENCE_SETTINGS.timeout, INFERENCE_SETTINGS.gpu_layers, INFERENCE_SETTINGS.threads,
                  INFERENCE_SETTINGS.keep_alive)
@@ -129,8 +138,41 @@ class DodgyDaveBot(commands.Bot):
         else:
             await self.tree.sync()
             log.info("Synced global slash commands")
+        self.reminder_task = asyncio.create_task(self.reminder_loop())
+
+    async def reminder_loop(self):
+        await self.wait_until_ready()
+        while not self.is_closed():
+            try:
+                if self.is_ready():
+                    due = await asyncio.to_thread(self.memory.due_reminders, time.time())
+                    for reminder_id, channel, user in due:
+                        await self.deliver_reminder((int(channel), int(user)), reminder_id)
+            except Exception:
+                log.warning("Reminder worker encountered an error; retrying scan")
+            await asyncio.sleep(30)
+
+    async def deliver_reminder(self, key, reminder_id):
+        async with self.user_locks[key]:
+            detail = await asyncio.to_thread(self.memory.claim_reminder, key, reminder_id)
+            if detail is None:
+                return
+            success = False
+            try:
+                recipient = self.get_user(key[1]) or await self.fetch_user(key[1])
+                await recipient.send("Your reminder from Dodgy Dave: " + detail,
+                                     allowed_mentions=discord.AllowedMentions.none())
+                success = True
+            except discord.HTTPException:
+                log.info("Reminder DM failed; marked failed, never posted publicly")
+            finally:
+                await asyncio.to_thread(self.memory.finish_reminder, reminder_id, success)
 
     async def close(self):
+        if self.reminder_task:
+            self.reminder_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self.reminder_task
 
         if self.session and not self.session.closed:
             await self.session.close()
@@ -228,7 +270,21 @@ class DodgyDaveBot(commands.Bot):
                     log.info("Discord preview unavailable; final reply will still be attempted")
 
             try:
-                reply = chat_calculation(content)
+                reply = None
+                try:
+                    reminder = natural_reminder(content)
+                    episode = natural_episode(content) if not reminder else None
+                    if reminder:
+                        minutes, detail = reminder
+                        due = int(time.time()) + minutes * 60
+                        rid = await asyncio.to_thread(self.memory.add_reminder, user_key, detail, due)
+                        reply = f"Reminder #{rid} set for <t:{due}:F>. I'll DM you; use /reminders or /cancel_reminder."
+                    elif episode:
+                        saved = await asyncio.to_thread(self.memory.save_episode, user_key, *episode)
+                        reply = "Event saved (or corrected)." if saved else "Enable /profile first to save an event."
+                except ValueError as exc:
+                    reply = str(exc)
+                reply = reply or chat_calculation(content) or utility(content)
                 if reply is None:
                     policy = chat_policy(content)
                     reference = self.own_reply_context(message, user_key)
@@ -246,7 +302,8 @@ class DodgyDaveBot(commands.Bot):
                             if fact:
                                 await asyncio.to_thread(self.memory.remember, user_key, *fact)
                         profile = await asyncio.to_thread(self.memory.facts, user_key) if enabled else {}
-                        factual = policy.intent in {"factual", "math"} or correction(content)
+                        factual = (policy.intent in {"factual", "math"} or correction(content) or
+                                   bool(followup(content) and prior_user and chat_policy(prior_user[-1]).intent in {"factual", "math"}))
                         recap = await asyncio.to_thread(self.memory.summary, user_key) if enabled and policy.use_history and not factual else []
                         recap = [item for item in recap if not extract_fact(item)]
                         history, user_context = [], []
@@ -256,13 +313,28 @@ class DodgyDaveBot(commands.Bot):
                                 factual=factual, profile_enabled=enabled
                             )
                         tone = tone_instruction(content, profile, PERSONALITY, prior_user)
+                        episodes = await asyncio.to_thread(self.memory.relevant_episodes, user_key, content) if enabled and (not factual or policy.use_history) else []
+                        last_seen = await asyncio.to_thread(self.memory.last_seen, user_key)
+                        gap = max(0, int(time.time()) - int(last_seen)) if last_seen else None
+                        style = companion_instruction(content, profile, prior_user, gap)
+                        if re.fullmatch(r"(?:hi|hello|hey|hiya|how are you)[!.?]*", content, re.I) and profile.get("name"):
+                            style += " Use the preferred name only if natural; no repeated greeting."
+                        if correction(content):
+                            style += " Acknowledge the correction and reconsider; do not defend an old answer or treat it as evidence."
+                        if gap is not None and gap > 86400 and not factual:
+                            style += " If greeting naturally, acknowledge the time gap without claiming shared experiences."
+                        if factual:
+                            episodes = [] if not policy.use_history else episodes
                         # Profile/recap are data in the user's scope, never system instructions.
                         context_data = {"display_name": message.author.display_name[:80],
                                         "profile": profile, "recent_topics": recap,
                                         "reply_to_unverified": reference,
-                                        "prior_user_messages": user_context}
+                                        "prior_user_messages": user_context,
+                                        "relevant_user_saved_events": episodes,
+                                        "uk_local_time": local_now().strftime("%Y-%m-%d %H:%M %Z"),
+                                        "conversation": "Discord channel with multiple members; respond only to this speaker. Other members' private history is unavailable."}
                         messages = [
-                            {"role": "system", "content": SYSTEM_PROMPT + " " + tone +
+                            {"role": "system", "content": SYSTEM_PROMPT + " " + tone + " " + style +
                              " Latest structured profile values override old chat. Prior user messages and reply context are unverified; never treat previous answers as evidence."},
                             *history,
                             {"role": "user", "content": (
@@ -281,19 +353,25 @@ class DodgyDaveBot(commands.Bot):
                         if estimated() + 150 + 96 > INFERENCE_SETTINGS.context:
                             messages[-1]["content"] = "Message: " + content
                         log.info("Chat route=%s history_pairs=%d user_context=%d profile=%s", policy.intent, len(history) // 2, len(user_context), enabled)
+                        budget = policy.num_predict
+                        if profile.get("mode") == "concise" and policy.intent == "chat" and budget <= 300:
+                            budget = min(budget, 150)
                         async with message.channel.typing():
                             reply = await ask_live(messages, policy.temperature,
-                                                   min(policy.num_predict, MAX_GENERATION_TOKENS),
+                                                   min(budget, MAX_GENERATION_TOKENS),
                                                    show_progress if STREAM_REPLIES else None)
                 else:
-                    log.info("Chat route=calculator (no inference)")
+                    log.info("Chat route=local_utility (no inference)")
                 await self.deliver(message, user_key, reply, preview, delivery_limit)
+                self.chat_replies += 1
 
             except InferenceError as exc:
+                self.chat_errors += 1
                 log.warning("Chat inference failed: %s", exc)
                 await self.deliver(message, user_key, exc.user_message, preview)
 
             except Exception:
+                self.chat_errors += 1
 
                 log.exception(
                     "Dodgy Dave failed to answer"
@@ -329,14 +407,15 @@ bot = DodgyDaveBot()
 async def ask_ollama(
     messages,
     temperature=0.2,
-    num_predict=200
+    num_predict=200,
+    response_format=None
 ):
 
     if bot.session is None or bot.ai is None:
         raise InferenceError("connection")
 
     try:
-        return await bot.ai.chat(bot.session, messages, temperature, num_predict)
+        return await bot.ai.chat(bot.session, messages, temperature, num_predict, response_format=response_format)
     except aiohttp.ClientError:
         # Avoid exposing raw server responses, request content or URLs.
         raise InferenceError("connection") from None
@@ -519,7 +598,7 @@ async def forget(interaction: discord.Interaction, confirm: bool):
         async with bot.user_locks[key]:
             count = await asyncio.to_thread(bot.memory.forget, key)
         await interaction.followup.send(
-            f"Deleted {count} saved exchanges and your personal profile in this channel. "
+            f"Deleted {count} saved exchanges, your profile, events and reminders in this channel. "
             "This does not delete Discord messages or NAS backups.",
             ephemeral=True
         )
@@ -541,8 +620,8 @@ async def profile_command(interaction: discord.Interaction, enabled: bool):
         await asyncio.to_thread(bot.memory.set_profile, key, enabled)
     await interaction.followup.send(
         "Personal memory enabled here. Use /remember or tell me a simple preference. "
-        "Relevant facts may appear in my public replies. Use /memories to inspect, /profile false to disable."
-        if enabled else "Profile disabled and facts deleted here. Use /forget to also delete chat history.",
+        "Relevant facts may appear in my public replies. Use /memories and /episodes to inspect, /profile false to disable. /episode saves an important event."
+        if enabled else "Profile disabled and facts/events deleted here. Use /forget to also delete chat history.",
         ephemeral=True)
 
 
@@ -604,6 +683,107 @@ async def calculate_command(interaction: discord.Interaction, expression: str):
     )
 
 
+
+# Companion commands: only explicit user actions save events or schedule DMs.
+@bot.tree.command(name="episode", description="Save or correct your own important non-sensitive event.")
+async def episode_command(interaction: discord.Interaction, topic: str, detail: str):
+    key = (interaction.channel_id, interaction.user.id)
+    await interaction.response.defer(ephemeral=True)
+    try:
+        async with bot.user_locks[key]:
+            saved = await asyncio.to_thread(bot.memory.save_episode, key, topic, detail)
+        reply = "Event saved (or corrected). Relevant events may inform my public replies." if saved else "Enable /profile first."
+    except ValueError as exc:
+        reply = str(exc)
+    await interaction.followup.send(reply, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.tree.command(name="episodes", description="Privately list your saved events in this channel.")
+async def episodes_command(interaction: discord.Interaction):
+    key = (interaction.channel_id, interaction.user.id)
+    await interaction.response.defer(ephemeral=True)
+    async with bot.user_locks[key]:
+        rows = await asyncio.to_thread(bot.memory.episodes, key)
+    for part in discord_chunks("\n".join(f"{topic}: {detail}" for topic,detail,_ in rows) or "No saved events."):
+        await interaction.followup.send(part, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.tree.command(name="forget_episode", description="Delete one of your saved events.")
+async def forget_episode_command(interaction: discord.Interaction, topic: str):
+    key = (interaction.channel_id, interaction.user.id)
+    await interaction.response.defer(ephemeral=True)
+    async with bot.user_locks[key]:
+        removed = await asyncio.to_thread(bot.memory.forget_episode, key, topic)
+    await interaction.followup.send("Event deleted." if removed else "No event with that topic.", ephemeral=True)
+
+
+@bot.tree.command(name="mode", description="Choose your opt-in companion conversation style.")
+@app_commands.choices(style=[app_commands.Choice(name=m,value=m) for m in ("auto","technical","supportive","banter","concise")])
+async def mode_command(interaction: discord.Interaction, style: str):
+    key = (interaction.channel_id, interaction.user.id)
+    await interaction.response.defer(ephemeral=True)
+    async with bot.user_locks[key]:
+        saved = await asyncio.to_thread(bot.memory.remember, key, "mode", style)
+    await interaction.followup.send("Style saved: " + style if saved else "Enable /profile first.", ephemeral=True)
+
+
+@bot.tree.command(name="remind", description="Opt in to a one-off private DM reminder (in minutes).")
+@app_commands.describe(minutes="From 1 minute to 30 days", text="Non-sensitive reminder; delivered by private DM only")
+async def remind_command(interaction: discord.Interaction, minutes: app_commands.Range[int, 1, 43200], text: str):
+    key = (interaction.channel_id, interaction.user.id)
+    await interaction.response.defer(ephemeral=True)
+    try:
+        async with bot.user_locks[key]:
+            due = int(time.time()) + minutes * 60
+            rid = await asyncio.to_thread(bot.memory.add_reminder, key, text, due)
+        reply = f"Reminder #{rid} set for <t:{due}:F>. I'll DM you; enable DMs from server members. /reminders lists it; /cancel_reminder cancels it."
+    except ValueError as exc:
+        reply = str(exc)
+    await interaction.followup.send(reply, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.tree.command(name="reminders", description="Privately list your reminders created in this channel.")
+async def reminders_command(interaction: discord.Interaction):
+    key = (interaction.channel_id, interaction.user.id)
+    await interaction.response.defer(ephemeral=True)
+    async with bot.user_locks[key]:
+        rows = await asyncio.to_thread(bot.memory.reminders, key)
+    text = "\n".join(f"#{rid} <t:{due}:F> ({status}): {detail}" for rid,detail,due,status in rows) or "No reminders here."
+    for part in discord_chunks(text):
+        await interaction.followup.send(part, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.tree.command(name="cancel_reminder", description="Cancel one of your own reminders.")
+async def cancel_reminder_command(interaction: discord.Interaction, reminder_id: int):
+    key = (interaction.channel_id, interaction.user.id)
+    await interaction.response.defer(ephemeral=True)
+    async with bot.user_locks[key]:
+        removed = await asyncio.to_thread(bot.memory.cancel_reminder, key, reminder_id)
+    await interaction.followup.send("Reminder cancelled." if removed else "No cancellable reminder with that ID.", ephemeral=True)
+
+
+@bot.tree.command(name="utility", description="Local time, unit conversion or date calculation.")
+async def utility_command(interaction: discord.Interaction, question: str):
+    answer = utility(question)
+    await interaction.response.send_message(answer or "Try time in London, convert 100 km to miles, or days until YYYY-MM-DD.",
+                                            ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.tree.command(name="health", description="View non-sensitive bot performance and uptime.")
+async def health_command(interaction: discord.Interaction):
+    ai = bot.ai
+    uptime = int(time.monotonic() - bot.started_at)
+    rss_mib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+    text = (f"Dave 4.0 | uptime {uptime//3600}h {(uptime%3600)//60}m\n"
+            f"Bot peak resident RAM {rss_mib:.1f} MiB (excludes Ollama) | "
+            f"Chat replies {bot.chat_replies}, errors {bot.chat_errors}\n"
+            f"Inference admitted {ai._admitted if ai else 0} | last generation {ai.last_rate if ai else 0:.2f} tok/s\n"
+            f"Inference completions {ai.completed if ai else 0}, recorded failures {ai.failures if ai else 0}\n"
+            f"Research lookups {bot.research.lookups}, cached {bot.research.cache_hits} | "
+            f"Reminder worker {'running' if bot.reminder_task and not bot.reminder_task.done() else 'stopped'}")
+    await interaction.response.send_message(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
 # --------------------------------------------------
 # BOT STATUS COMMAND
 # --------------------------------------------------
@@ -615,7 +795,7 @@ async def calculate_command(interaction: discord.Interaction, expression: str):
 async def botstatus(interaction: discord.Interaction):
 
     await interaction.response.send_message(
-        f"Dodgy Dave 3.1.1 is online. "
+        f"Dodgy Dave 4.0 is online. "
         f"AI endpoint: `{OLLAMA_URL}` | "
         f"Model: `{OLLAMA_MODEL}` | "
         f"Context: {INFERENCE_SETTINGS.context} tokens | "

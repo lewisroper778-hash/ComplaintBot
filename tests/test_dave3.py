@@ -93,7 +93,7 @@ class PersonalityTests(unittest.TestCase):
         self.assertEqual(reply_context(None, 200, 999, key, "own text"), "own text")
 
     def test_adaptive_budgets(self):
-        self.assertEqual(chat_policy("hello").num_predict, 150)
+        self.assertEqual(chat_policy("hello").num_predict, 100)
         self.assertEqual(chat_policy("Why do planes fly?").num_predict, 400)
         self.assertEqual(chat_policy("Explain in detail how wings work").num_predict, 800)
         self.assertEqual(chat_policy("Write a story about a plane").num_predict, 1200)

@@ -81,7 +81,8 @@ class Research31Tests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("retry=True", str(logs.output))
         self.assertNotIn("secret", str(logs.output))
         self.assertNotIn("Iceland", str(logs.output))
-        self.assertEqual(await client.search(None, QUESTION), [])
+        self.assertEqual(await client.search(None, QUESTION), [GOOD])
+        self.assertEqual(client.cache_hits, 1)
 
 
 class Memory31Tests(unittest.TestCase):
