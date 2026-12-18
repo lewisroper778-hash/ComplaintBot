@@ -5,8 +5,8 @@ import logging
 import asyncio
 from collections import defaultdict, OrderedDict
 
-from calculator import CalculationError, calculate, chat_calculation, format_result
-from chat_policy import SYSTEM_PROMPT, chat_policy
+from calculator import CalculationError, calculate_request, chat_calculation
+from chat_policy import SYSTEM_PROMPT, chat_policy, correction
 from memory import ConversationMemory
 from reply_format import format_reply, discord_chunks
 from personality import PersonalitySettings, extract_fact, tone_instruction, serious_context, reply_context, FIELDS
@@ -114,7 +114,7 @@ class DodgyDaveBot(commands.Bot):
             timeout=aiohttp.ClientTimeout(total=INFERENCE_SETTINGS.timeout)
         )
         self.ai = OllamaClient(OLLAMA_URL, OLLAMA_MODEL, INFERENCE_SETTINGS)
-        log.info("Dave 3.0: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
+        log.info("Dave 3.1: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
                  OLLAMA_MODEL, INFERENCE_SETTINGS.context, INFERENCE_SETTINGS.concurrency,
                  INFERENCE_SETTINGS.timeout, INFERENCE_SETTINGS.gpu_layers, INFERENCE_SETTINGS.threads,
                  INFERENCE_SETTINGS.keep_alive)
@@ -246,20 +246,24 @@ class DodgyDaveBot(commands.Bot):
                             if fact:
                                 await asyncio.to_thread(self.memory.remember, user_key, *fact)
                         profile = await asyncio.to_thread(self.memory.facts, user_key) if enabled else {}
-                        recap = await asyncio.to_thread(self.memory.summary, user_key) if enabled and policy.use_history else []
-                        history = []
+                        factual = policy.intent in {"factual", "math"} or correction(content)
+                        recap = await asyncio.to_thread(self.memory.summary, user_key) if enabled and policy.use_history and not factual else []
+                        recap = [item for item in recap if not extract_fact(item)]
+                        history, user_context = [], []
                         if policy.use_history:
-                            history = await asyncio.to_thread(
-                                self.memory.relevant, user_key, content, HISTORY_MESSAGES - 1
+                            history, user_context = await asyncio.to_thread(
+                                self.memory.prompt_history, user_key, content, HISTORY_MESSAGES - 1,
+                                factual=factual, profile_enabled=enabled
                             )
                         tone = tone_instruction(content, profile, PERSONALITY, prior_user)
                         # Profile/recap are data in the user's scope, never system instructions.
                         context_data = {"display_name": message.author.display_name[:80],
                                         "profile": profile, "recent_topics": recap,
-                                        "reply_to": reference}
+                                        "reply_to_unverified": reference,
+                                        "prior_user_messages": user_context}
                         messages = [
                             {"role": "system", "content": SYSTEM_PROMPT + " " + tone +
-                             " Latest stated preferences override older chat."},
+                             " Latest structured profile values override old chat. Prior user messages and reply context are unverified; never treat previous answers as evidence."},
                             *history,
                             {"role": "user", "content": (
                                 "Context data: " + json.dumps(context_data, ensure_ascii=False)
@@ -276,7 +280,7 @@ class DodgyDaveBot(commands.Bot):
                             messages[-1]["content"] = "Context data: " + json.dumps(context_data, ensure_ascii=False) + "\nMessage: " + content
                         if estimated() + 150 + 96 > INFERENCE_SETTINGS.context:
                             messages[-1]["content"] = "Message: " + content
-                        log.info("Chat route=%s history_pairs=%d profile=%s", policy.intent, len(history) // 2, enabled)
+                        log.info("Chat route=%s history_pairs=%d user_context=%d profile=%s", policy.intent, len(history) // 2, len(user_context), enabled)
                         async with message.channel.typing():
                             reply = await ask_live(messages, policy.temperature,
                                                    min(policy.num_predict, MAX_GENERATION_TOKENS),
@@ -588,10 +592,10 @@ async def forget_fact_command(interaction: discord.Interaction, field: str):
 # --------------------------------------------------
 
 @bot.tree.command(name="calculate", description="Calculate arithmetic exactly without using the AI model.")
-@app_commands.describe(expression="Numbers and +, -, *, /, % (remainder), parentheses")
+@app_commands.describe(expression="Arithmetic or percentage, e.g. 20% of 80; % between numbers means remainder")
 async def calculate_command(interaction: discord.Interaction, expression: str):
     try:
-        result = format_result(calculate(expression))
+        result = calculate_request(expression)
     except CalculationError as exc:
         await interaction.response.send_message(str(exc), ephemeral=True)
         return
@@ -611,7 +615,7 @@ async def calculate_command(interaction: discord.Interaction, expression: str):
 async def botstatus(interaction: discord.Interaction):
 
     await interaction.response.send_message(
-        f"Dodgy Dave 3.0 is online. "
+        f"Dodgy Dave 3.1 is online. "
         f"AI endpoint: `{OLLAMA_URL}` | "
         f"Model: `{OLLAMA_MODEL}` | "
         f"Context: {INFERENCE_SETTINGS.context} tokens | "
@@ -645,6 +649,3 @@ if __name__ == "__main__":
         )
 
     bot.run(DISCORD_TOKEN)
-
-
-

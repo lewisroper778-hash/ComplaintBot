@@ -22,26 +22,34 @@ class ChatPolicy:
     intent: str
 
 
-_MATH = re.compile(r"\b(?:calculate|calculation|how many|how much|solve|total|average|percent(?:age)?|subtract|multiply|divide|maths?|arithmetic)\b", re.I)
+_MATH = re.compile(r"\b(?:calculate|calculation|solve|subtract|multiply|divide|maths?|arithmetic)\b", re.I)
 _CREATIVE = re.compile(r"\b(?:write|invent|compose|brainstorm|create|make up)\b.*\b(?:story|poem|joke|song|ideas?|names?|roast|fiction)\b", re.I)
 _FACTUAL = re.compile(r"\b(?:what|why|how|when|where|who|which|explain|define|compare|is it|does|can you tell)\b", re.I)
 _DETAIL = re.compile(r"\b(?:in detail|detailed|step by step|step-by-step|thorough|full explanation|long answer|comprehensive)\b", re.I)
 _FOLLOWUP = re.compile(r"^(?:and\b|also\b|but\b|what about\b|why\??$|how so\??$|tell me more\b|go on\b|yes\b|no\b|that\b|it\b)", re.I)
 
 
+_CORRECTION = re.compile(r"^(?:actually[, ]|correction[: ,]|that(?:'s| is) (?:wrong|incorrect)|you (?:got|were|are) (?:it )?wrong)", re.I)
+
+
 def followup(text):
-    return bool(_FOLLOWUP.search(text.strip()))
+    text = re.sub(r"^dave[,!: ]+\s*", "", text.strip(), flags=re.I)
+    return bool(_FOLLOWUP.search(text) or _CORRECTION.search(text))
+
+
+def correction(text):
+    return bool(_CORRECTION.search(re.sub(r"^dave[,!: ]+\s*", "", text.strip(), flags=re.I)))
+
 
 
 def chat_policy(text):
     text = re.sub(r"^dave[,!: ]+\s*", "", text.strip(), flags=re.I)
     # Explicit, self-contained arithmetic should not inherit an old wrong answer.
-    if _MATH.search(text) or re.search(r"\d\s*[-+*/×÷]\s*\d", text):
+    if (_MATH.search(text) or re.search(r"\d\s*[-+*/×÷]\s*\d|\d\s*(?:%|percent|per cent)", text, re.I)
+            or (re.search(r"\d", text) and re.search(r"\b(?:get off|get on|remain|add|minus|left over)\b", text, re.I))):
         return ChatPolicy(0.0, 240, not bool(re.search(r"\d", text) and not followup(text)), "math")
     if _CREATIVE.search(text):
         return ChatPolicy(0.8, 1200 if re.search(r"\b(?:story|fiction)\b", text, re.I) else 400, True, "creative")
-    if _FACTUAL.search(text):
-        return ChatPolicy(0.1, 800 if _DETAIL.search(text) else 400, True, "factual")
+    if correction(text) or _FACTUAL.search(text):
+        return ChatPolicy(0.1, 800 if _DETAIL.search(text) else 400, followup(text) or bool(re.search(r"\b(?:my|me|i|our)\b", text, re.I)), "factual")
     return ChatPolicy(0.55, 800 if _DETAIL.search(text) else (150 if len(text.split()) <= 12 else 300), True, "chat")
-
-

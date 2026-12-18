@@ -7,7 +7,7 @@ from chat_policy import chat_policy
 from research import (ResearchClient, ResearchSettings, Source, auto_research,
                       clean_query, grounded_reply, research_messages, select_sources,
                       validate_answer, make_source, WIKI_URL, BRAVE_URL, UNAVAILABLE,
-                      MAX_RESPONSE_BYTES, research_response)
+                      MAX_RESPONSE_BYTES, research_response, query_variants)
 from reply_format import format_reply, finish_generation, LENGTH_NOTICE
 
 QUERY = "Why might London to Iceland return flights take a different amount of time?"
@@ -104,7 +104,7 @@ class ResearchClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(set(s.url for s in sources), {WIKI.url, WEB.url})
         for url, kwargs in session.calls:
             self.assertFalse(kwargs["allow_redirects"])
-            self.assertEqual(kwargs["params"].get("q", kwargs["params"].get("gsrsearch")), QUERY)
+            self.assertEqual(kwargs["params"].get("q", kwargs["params"].get("gsrsearch")), query_variants(QUERY)[0])
             self.assertNotIn("secret", str(kwargs["params"]))
             if url == WIKI_URL:
                 self.assertNotIn("X-Subscription-Token", kwargs["headers"])
