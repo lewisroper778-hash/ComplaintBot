@@ -5,7 +5,7 @@ from datetime import datetime, date, timedelta, timezone
 from decimal import Decimal
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from personality import valid_fact, serious_context
+from personality import valid_fact, banter_decision
 
 UK = "Europe/London"
 _ZONES = {"uk": UK, "london": UK, "utc": "UTC", "new york": "America/New_York",
@@ -90,23 +90,21 @@ def reminder_text(text):
     return text
 
 
-def companion_instruction(text, profile, recent, elapsed=None):
-    if serious_context(text, recent):
+def companion_instruction(text, profile, recent, elapsed=None, intent="chat"):
+    decision = banter_decision(text, profile, recent, intent)
+    if decision.mode == "serious":
         return "Acknowledge feelings without assuming them. Offer practical help; no diagnosis, no jokes, no pressure."
+    if decision.mode == "clean":
+        return "Be gentle and listen; no teasing or unsolicited advice."
+    if decision.mode == "straight":
+        return "Be practical and precise; give actionable steps when needed. Avoid filler."
     if re.search(r"\b(?:passed|got the job|finally won|great news|excited|celebrate)\b", text, re.I):
         return "Celebrate the user's news naturally; do not claim you witnessed it."
     if re.search(r"\b(?:annoyed|frustrated|fed up|raging|lost .*games)\b", text, re.I):
-        return "Acknowledge frustration; playful banter only if invited, then offer help if useful."
-    mode = profile.get("mode", "auto")
-    if mode == "technical":
-        return "Be practical and precise; give actionable steps. Avoid filler."
-    if mode == "supportive":
-        return "Be gentle and listen; no teasing or unsolicited advice."
-    if mode == "banter" and profile.get("banter") != "no":
-        return "Be playful only if appropriate and welcomed; never force insults."
-    if mode == "concise":
+        return "Acknowledge frustration; a light joke about the situation can help if appropriate, then offer help if useful."
+    if profile.get("mode") == "concise":
         return "Keep replies brief unless asked for detail."
-    return "Continue the topic naturally; only ask a follow-up when it helps. No invented experiences."
+    return "Continue naturally, without forced greetings, names or questions. No invented experiences."
 
 
 def natural_reminder(text):
