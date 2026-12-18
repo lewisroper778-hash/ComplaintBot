@@ -105,6 +105,47 @@ def passenger_calculation(text):
     return "\n".join([*steps, f"**{passengers} passengers remain.**"])
 
 
+_PERCENT_NUMBER = r"([+-]?(?:\d{1,12}(?:\.\d{1,6})?|\.\d{1,6}))"
+_PERCENT = r"\s*(?:%|percent|per cent)"
+
+def percentage_calculation(text):
+    """Recognise complete percentage requests, leaving binary % as modulo."""
+    n = _PERCENT_NUMBER
+    patterns = [
+        (n + _PERCENT + r"\s+of\s+" + n, "of"),
+        (n + r"\s+is\s+what\s+(?:percent(?:age)?|per cent|%)\s+of\s+" + n, "ratio"),
+        (r"what\s+(?:percent(?:age)?|per cent|%)\s+is\s+" + n + r"\s+of\s+" + n, "ratio"),
+        (r"(increase|decrease)\s+" + n + r"\s+by\s+" + n + _PERCENT, "change"),
+    ]
+    for pattern, kind in patterns:
+        match = re.fullmatch(pattern, text, re.I | re.ASCII)
+        if not match:
+            continue
+        if kind == "change":
+            direction, base, rate = match.groups()
+            op = "+" if direction.lower() == "increase" else "-"
+            return f"{base} * (1 {op} ({rate}) / 100)", ""
+        a, b = match.groups()
+        if kind == "ratio":
+            return f"({a}) / ({b}) * 100", "%"
+        return f"({a}) / 100 * ({b})", ""
+    return None
+
+
+def calculate_request(text):
+    """Slash command arithmetic or one of the supported percentage forms."""
+    candidate = re.sub(r"^(?:calculate|what is|what's|work out)\s+", "", text.strip(), flags=re.I)
+    candidate = candidate.rstrip("?=").strip()
+    percent = percentage_calculation(candidate)
+    if percent:
+        expression, unit = percent
+        value = calculate(expression)
+        if unit and value.denominator != 1:
+            return f"{value}% (approximately {float(value):.10g}%)"
+        return format_result(value) + unit
+    return format_result(calculate(candidate))
+
+
 def chat_calculation(text):
     """Return a verified reply for supported standalone requests, else None."""
     text = re.sub(r"^dave[,!: ]+\s*", "", text.strip(), flags=re.I)
@@ -113,6 +154,11 @@ def chat_calculation(text):
         return result
     candidate = re.sub(r"^(?:calculate|what is|what's|work out)\s+", "", text, flags=re.I)
     candidate = candidate.rstrip("?=").strip()
+    if percentage_calculation(candidate):
+        try:
+            return f"**{calculate_request(candidate)}**"
+        except CalculationError as exc:
+            return str(exc)
     normalized = candidate.replace("×", "*").replace("÷", "/").replace("−", "-")
     if not _EXPRESSION.fullmatch(normalized) or not re.search(r"[+*/%×÷-]", candidate):
         return None
