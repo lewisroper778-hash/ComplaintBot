@@ -3,6 +3,7 @@ import re
 from dataclasses import dataclass
 
 from personality import social_banter
+from entertainment import game_request
 
 SYSTEM_PROMPT = (
     "You are Dodgy Dave, a friendly British Discord assistant, not the server owner. "
@@ -28,7 +29,7 @@ _MATH = re.compile(r"\b(?:calculate|calculation|solve|subtract|multiply|divide|m
 _CREATIVE = re.compile(r"\b(?:write|invent|compose|brainstorm|create|make up)\b.*\b(?:story|poem|joke|song|ideas?|names?|roast|fiction)\b", re.I)
 _FACTUAL = re.compile(r"\b(?:what|why|how|when|where|who|which|explain|define|compare|is it|does|can you tell)\b", re.I)
 _DETAIL = re.compile(r"\b(?:in detail|detailed|step by step|step-by-step|thorough|full explanation|long answer|comprehensive)\b", re.I)
-_FOLLOWUP = re.compile(r"^(?:and\b|also\b|but\b|what about\b|why\??$|how so\??$|tell me more\b|go on\b|yes\b|no\b|that\b|it\b)", re.I)
+_FOLLOWUP = re.compile(r"^(?:and\b|also\b|but\b|what about\b|why\??$|how so\??$|tell me more\b|go on\b|i disagree\b|haha\b|lol\b|yes\b|no\b|that\b|it\b)", re.I)
 
 
 _CORRECTION = re.compile(r"^(?:actually[, ]|correction[: ,]|that(?:'s| is) (?:wrong|incorrect)|you (?:got|were|are) (?:it )?wrong)", re.I)
@@ -50,6 +51,12 @@ def chat_policy(text):
     if (_MATH.search(text) or re.search(r"\d\s*[-+*/×÷]\s*\d|\d\s*(?:%|percent|per cent)", text, re.I)
             or (re.search(r"\d", text) and re.search(r"\b(?:get off|get on|remain|add|minus|left over)\b", text, re.I))):
         return ChatPolicy(0.0, 240, not bool(re.search(r"\d", text) and not followup(text)), "math")
+    if game_request(text):
+        return ChatPolicy(0.72, 150, True, "chat")
+    if re.fullmatch(r"(?:please )?(?:(?:tell|give) (?:me|us) (?:a )?(?:funny |ridiculous |short )?story|(?:tell|give) (?:me|us) (?:a )?(?:funny )?joke|(?:let's|lets) debate(?: .{1,120})?)[.!?]*", text, re.I):
+        return ChatPolicy(0.8, 500 if "story" in text.lower() else 240, True, "creative")
+    if re.fullmatch(r"(?:what(?:'s| is| was) (?:our|my|the) (?:running|inside|old) joke|remember (?:that|our) (?:funny moment|running joke|inside joke)|i disagree(?: with you)?)[.!?]*", text, re.I):
+        return ChatPolicy(0.68, 180, True, "chat")
     if social_banter(text):
         return ChatPolicy(0.72, 100, True, "chat")
     if _CREATIVE.search(text):
