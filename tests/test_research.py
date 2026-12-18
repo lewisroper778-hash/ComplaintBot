@@ -140,7 +140,8 @@ class ResearchClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await client.search(session, QUERY), [])
         gate.set()
         await task
-        self.assertEqual(await client.search(session, QUERY), [])
+        self.assertEqual(await client.search(session, QUERY), [WIKI])
+        self.assertEqual(await client.search(session, "What is a cat?"), [])
         self.assertEqual(len(session.calls), 1)
 
     async def test_timeout(self):
@@ -160,7 +161,9 @@ class ResearchClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Here's what", result)
         self.assertNotIn("5000", result)
         self.assertEqual(ask.await_count, 1)
-        self.assertEqual(ask.call_args.kwargs, {"temperature": 0.0, "num_predict": 160})
+        self.assertEqual(ask.call_args.kwargs["temperature"], 0.0)
+        self.assertEqual(ask.call_args.kwargs["num_predict"], 220)
+        self.assertEqual(ask.call_args.kwargs["response_format"]["type"], "object")
         ask.reset_mock()
         ask.side_effect = InferenceError("connection")
         result = await research_response(client, session, QUERY, ask, 2048, 650)
