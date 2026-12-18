@@ -5,6 +5,7 @@ import asyncio
 from collections import defaultdict
 
 from memory import ConversationMemory
+from ollama_client import InferenceError, InferenceSettings, OllamaClient
 
 import aiohttp
 import discord
@@ -34,6 +35,7 @@ OLLAMA_URL = os.getenv(
 ).rstrip("/")
 
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:0.5b")
+INFERENCE_SETTINGS = InferenceSettings.from_env()
 
 GUILD_ID = int(os.getenv("GUILD_ID", "0") or 0)
 
@@ -133,6 +135,7 @@ class DodgyDaveBot(commands.Bot):
         )
 
         self.session = None
+        self.ai = None
         self.cooldowns = {}
 
         # Conversations persist on disk, isolated by channel and user.
@@ -147,8 +150,12 @@ class DodgyDaveBot(commands.Bot):
         log.info("Conversation memory initialized at %s", MEMORY_DB_PATH)
 
         self.session = aiohttp.ClientSession(
-            timeout=aiohttp.ClientTimeout(total=90)
+            timeout=aiohttp.ClientTimeout(total=INFERENCE_SETTINGS.timeout)
         )
+        self.ai = OllamaClient(OLLAMA_URL, OLLAMA_MODEL, INFERENCE_SETTINGS)
+        log.info("Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s",
+                 OLLAMA_MODEL, INFERENCE_SETTINGS.context, INFERENCE_SETTINGS.concurrency,
+                 INFERENCE_SETTINGS.timeout, INFERENCE_SETTINGS.gpu_layers, INFERENCE_SETTINGS.threads)
 
         if GUILD_ID:
             guild = discord.Object(id=GUILD_ID)
@@ -240,16 +247,18 @@ class DodgyDaveBot(commands.Bot):
                         num_predict=350
                     )
 
-                if not reply:
-                    reply = (
-                        "Well, that's left me briefly speechless. "
-                        "Enjoy the moment."
-                    )
-
                 reply = reply[:MAX_OUTPUT_CHARS]
 
                 await message.reply(
                     reply,
+                    mention_author=False,
+                    allowed_mentions=discord.AllowedMentions.none()
+                )
+
+            except InferenceError as exc:
+                log.warning("Chat inference failed: %s", exc)
+                await message.reply(
+                    exc.user_message,
                     mention_author=False,
                     allowed_mentions=discord.AllowedMentions.none()
                 )
@@ -295,37 +304,14 @@ async def ask_ollama(
     num_predict=350
 ):
 
-    if bot.session is None:
-        raise RuntimeError("Ollama session is not ready")
+    if bot.session is None or bot.ai is None:
+        raise InferenceError("connection")
 
-    payload = {
-        "model": OLLAMA_MODEL,
-        "stream": False,
-        "messages": messages,
-        "options": {
-            "temperature": temperature,
-            "num_predict": num_predict,
-            "repeat_penalty": 1.15
-        }
-    }
-
-    async with bot.session.post(
-        f"{OLLAMA_URL}/api/chat",
-        json=payload
-    ) as response:
-
-        body = await response.json(content_type=None)
-
-        if response.status >= 400:
-            raise RuntimeError(
-                f"Ollama returned HTTP {response.status}: {body}"
-            )
-
-        return body.get(
-            "message", {}
-        ).get(
-            "content", ""
-        ).strip()
+    try:
+        return await bot.ai.chat(bot.session, messages, temperature, num_predict)
+    except aiohttp.ClientError:
+        # Avoid exposing raw server responses, request content or URLs.
+        raise InferenceError("connection") from None
 
 
 # --------------------------------------------------
@@ -407,10 +393,14 @@ async def complaint(
         )
 
         await interaction.followup.send(
-            (
-                roast
-                or "Even the complaint has left me speechless. Impressive."
-            )[:MAX_OUTPUT_CHARS],
+            roast[:MAX_OUTPUT_CHARS],
+            allowed_mentions=discord.AllowedMentions.none()
+        )
+
+    except InferenceError as exc:
+        log.warning("Complaint inference failed: %s", exc)
+        await interaction.followup.send(
+            exc.user_message,
             allowed_mentions=discord.AllowedMentions.none()
         )
 
@@ -483,7 +473,10 @@ async def botstatus(interaction: discord.Interaction):
     await interaction.response.send_message(
         f"Dodgy Dave is online. "
         f"AI endpoint: `{OLLAMA_URL}` | "
-        f"Model: `{OLLAMA_MODEL}`",
+        f"Model: `{OLLAMA_MODEL}` | "
+        f"Context: {INFERENCE_SETTINGS.context} tokens | "
+        f"Timeout: {INFERENCE_SETTINGS.timeout}s | "
+        f"Parallel: {INFERENCE_SETTINGS.concurrency}",
         ephemeral=True
     )
 
