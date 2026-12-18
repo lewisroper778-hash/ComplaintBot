@@ -83,10 +83,26 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payload["model"], "qwen3:4b")
         self.assertIs(payload["think"], False)
         self.assertFalse(payload["stream"])
-        self.assertEqual(payload["keep_alive"], "5m")
+        self.assertEqual(payload["keep_alive"], "30m")
         self.assertEqual(payload["options"]["num_ctx"], 2048)
         self.assertEqual(payload["options"]["num_gpu"], 0)
         self.assertEqual(payload["options"]["num_thread"], 4)
+
+    async def test_diagnostics_and_length_limit(self):
+        body = {"message": {"content": "private reply"}, "done_reason": "length",
+                "prompt_eval_count": 50, "eval_count": 100, "eval_duration": 20_000_000_000,
+                "load_duration": 1_000_000_000}
+        client = OllamaClient("url", "model", InferenceSettings(keep_alive="0"))
+        session = Session(Response(body=body))
+        with self.assertLogs("ollama_client", level="INFO") as logs:
+            result = await client.chat(session, MESSAGES, temperature=0, num_predict=100)
+        self.assertIn("length limit", result)
+        output = " ".join(logs.output)
+        self.assertIn("generation=5.00 tok/s", output)
+        self.assertIn("prompt_tokens=50", output)
+        self.assertNotIn("private reply", output)
+        self.assertEqual(session.requests[0][1]["options"]["temperature"], 0)
+        self.assertEqual(session.requests[0][1]["keep_alive"], "0")
 
     async def test_errors_are_classified_and_slot_released(self):
         client = OllamaClient("url", "model", InferenceSettings())
@@ -153,3 +169,4 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await task
         self.assertEqual(await client.chat(Session(Response()), MESSAGES), "Hello")
+
