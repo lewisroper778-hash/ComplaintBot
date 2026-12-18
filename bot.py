@@ -3,12 +3,13 @@ import os
 import json
 import logging
 import asyncio
-from collections import defaultdict
+from collections import defaultdict, OrderedDict
 
 from calculator import CalculationError, calculate, chat_calculation, format_result
 from chat_policy import SYSTEM_PROMPT, chat_policy
 from memory import ConversationMemory
-from reply_format import format_reply
+from reply_format import format_reply, discord_chunks
+from personality import PersonalitySettings, extract_fact, tone_instruction, serious_context, reply_context, FIELDS
 from research import (ResearchClient, ResearchSettings, auto_research, clean_query,
                       research_response, UNAVAILABLE)
 from ollama_client import InferenceError, InferenceSettings, OllamaClient
@@ -52,7 +53,13 @@ COMPLAINT_CHANNEL_ID = int(
 
 COOLDOWN_SECONDS = int(os.getenv("COOLDOWN_SECONDS", "4"))
 MAX_INPUT_CHARS = int(os.getenv("MAX_INPUT_CHARS", "1200"))
-MAX_OUTPUT_CHARS = int(os.getenv("MAX_OUTPUT_CHARS", "1600"))
+MAX_OUTPUT_CHARS = int(os.getenv("MAX_OUTPUT_CHARS", "1600"))  # research/roasts only
+MESSAGE_CHARS = max(120, min(1900, int(os.getenv("DAVE_MESSAGE_CHARS", "1900"))))
+MAX_REPLY_CHARS = max(500, min(10000, int(os.getenv("DAVE_MAX_REPLY_CHARS", "6000"))))
+MAX_GENERATION_TOKENS = max(150, min(1200, int(os.getenv("DAVE_MAX_GENERATION_TOKENS", "1200"))))
+CONTINUATION_TOKENS = max(0, min(240, int(os.getenv("DAVE_CONTINUATION_TOKENS", "240"))))
+STREAM_REPLIES = os.getenv("DAVE_STREAM_REPLIES", "true").strip().lower() == "true"
+PERSONALITY = PersonalitySettings.from_env()
 HISTORY_MESSAGES = max(1, int(os.getenv("HISTORY_MESSAGES", "8")))
 MEMORY_DB_PATH = os.getenv("MEMORY_DB_PATH", "/data/memory.db")
 
@@ -90,6 +97,7 @@ class DodgyDaveBot(commands.Bot):
         self.ai = None
         self.research = ResearchClient(RESEARCH_SETTINGS)
         self.cooldowns = {}
+        self.reply_owners = OrderedDict()
 
         # Conversations persist on disk, isolated by channel and user.
         self.memory = ConversationMemory(MEMORY_DB_PATH)
@@ -106,7 +114,7 @@ class DodgyDaveBot(commands.Bot):
             timeout=aiohttp.ClientTimeout(total=INFERENCE_SETTINGS.timeout)
         )
         self.ai = OllamaClient(OLLAMA_URL, OLLAMA_MODEL, INFERENCE_SETTINGS)
-        log.info("Dave 2.4: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
+        log.info("Dave 3.0: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
                  OLLAMA_MODEL, INFERENCE_SETTINGS.context, INFERENCE_SETTINGS.concurrency,
                  INFERENCE_SETTINGS.timeout, INFERENCE_SETTINGS.gpu_layers, INFERENCE_SETTINGS.threads,
                  INFERENCE_SETTINGS.keep_alive)
@@ -128,6 +136,37 @@ class DodgyDaveBot(commands.Bot):
             await self.session.close()
 
         await super().close()
+
+    def track_reply(self, sent, key):
+        self.reply_owners[sent.id] = key
+        self.reply_owners.move_to_end(sent.id)
+        while len(self.reply_owners) > 1000:
+            self.reply_owners.popitem(last=False)
+
+    def own_reply_context(self, message, key):
+        ref = message.reference
+        if not ref or not isinstance(ref.resolved, discord.Message):
+            return ""
+        parent = ref.resolved
+        if parent.channel.id != key[0]:
+            return ""
+        return reply_context(self.reply_owners.get(parent.id), parent.author.id,
+                             self.user.id if self.user else None, key, parent.content)
+
+    async def deliver(self, message, key, reply, preview=None, limit=MESSAGE_CHARS):
+        parts = discord_chunks(reply, limit)
+        if not parts:
+            return
+        if preview is not None:
+            await preview.edit(content=parts[0], allowed_mentions=discord.AllowedMentions.none())
+            sent = preview
+        else:
+            sent = await message.reply(parts[0], mention_author=False,
+                                       allowed_mentions=discord.AllowedMentions.none())
+        self.track_reply(sent, key)
+        for part in parts[1:]:
+            sent = await message.channel.send(part, allowed_mentions=discord.AllowedMentions.none())
+            self.track_reply(sent, key)
 
     # --------------------------------------------------
     # MESSAGE HANDLING
@@ -170,52 +209,85 @@ class DodgyDaveBot(commands.Bot):
 
         async with self.user_locks[user_key]:
 
-            try:
+            preview = None
+            delivery_limit = MESSAGE_CHARS
 
+            async def show_progress(partial):
+                nonlocal preview
+                if not STREAM_REPLIES:
+                    return
+                first = discord_chunks(partial, MESSAGE_CHARS)[0]
+                try:
+                    if preview is None:
+                        preview = await message.reply(first, mention_author=False,
+                                                      allowed_mentions=discord.AllowedMentions.none())
+                        self.track_reply(preview, user_key)
+                    elif preview.content != first:
+                        preview = await preview.edit(content=first, allowed_mentions=discord.AllowedMentions.none())
+                except discord.HTTPException:
+                    log.info("Discord preview unavailable; final reply will still be attempted")
+
+            try:
                 reply = chat_calculation(content)
                 if reply is None:
                     policy = chat_policy(content)
-                    if auto_research(RESEARCH_SETTINGS, content, policy):
+                    reference = self.own_reply_context(message, user_key)
+                    recent = await asyncio.to_thread(self.memory.recent, user_key, 4)
+                    prior_user = [m["content"] for m in recent if m["role"] == "user"]
+                    if (auto_research(RESEARCH_SETTINGS, content, policy) and not reference
+                            and not serious_context(content, prior_user)):
                         async with message.channel.typing():
                             reply = await research_answer(content)
+                        delivery_limit = 1900  # keep validated source URLs intact
                     else:
+                        enabled = await asyncio.to_thread(self.memory.profile_enabled, user_key)
+                        if enabled:
+                            fact = extract_fact(content)
+                            if fact:
+                                await asyncio.to_thread(self.memory.remember, user_key, *fact)
+                        profile = await asyncio.to_thread(self.memory.facts, user_key) if enabled else {}
+                        recap = await asyncio.to_thread(self.memory.summary, user_key) if enabled and policy.use_history else []
                         history = []
                         if policy.use_history:
                             history = await asyncio.to_thread(
                                 self.memory.relevant, user_key, content, HISTORY_MESSAGES - 1
                             )
+                        tone = tone_instruction(content, profile, PERSONALITY, prior_user)
+                        # Profile/recap are data in the user's scope, never system instructions.
+                        context_data = {"display_name": message.author.display_name[:80],
+                                        "profile": profile, "recent_topics": recap,
+                                        "reply_to": reference}
                         messages = [
-                            {"role": "system", "content": SYSTEM_PROMPT},
+                            {"role": "system", "content": SYSTEM_PROMPT + " " + tone +
+                             " Latest stated preferences override older chat."},
                             *history,
                             {"role": "user", "content": (
-                                f"Discord display name (data): {json.dumps(message.author.display_name[:80])}\n"
-                                f"Message: {content}"
+                                "Context data: " + json.dumps(context_data, ensure_ascii=False)
+                                + "\nMessage: " + content
                             )}
                         ]
-                        log.info("Chat route=%s history_pairs=%d", policy.intent, len(history) // 2)
+                        # If an unusually large profile or non-ASCII input would
+                        # exhaust context, drop optional data before inference.
+                        def estimated():
+                            return sum((len(m["content"].encode("utf-8"))+2)//3+16
+                                       for m in (messages[0], messages[-1]))
+                        while estimated() + 150 + 96 > INFERENCE_SETTINGS.context and context_data["recent_topics"]:
+                            context_data["recent_topics"].pop(0)
+                            messages[-1]["content"] = "Context data: " + json.dumps(context_data, ensure_ascii=False) + "\nMessage: " + content
+                        if estimated() + 150 + 96 > INFERENCE_SETTINGS.context:
+                            messages[-1]["content"] = "Message: " + content
+                        log.info("Chat route=%s history_pairs=%d profile=%s", policy.intent, len(history) // 2, enabled)
                         async with message.channel.typing():
-                            reply = await ask_ollama(
-                                messages, temperature=policy.temperature,
-                                num_predict=policy.num_predict
-                            )
-                        reply = format_reply(reply, MAX_OUTPUT_CHARS)
+                            reply = await ask_live(messages, policy.temperature,
+                                                   min(policy.num_predict, MAX_GENERATION_TOKENS),
+                                                   show_progress if STREAM_REPLIES else None)
                 else:
                     log.info("Chat route=calculator (no inference)")
-                    reply = format_reply(reply, MAX_OUTPUT_CHARS)
-
-                await message.reply(
-                    reply,
-                    mention_author=False,
-                    allowed_mentions=discord.AllowedMentions.none()
-                )
+                await self.deliver(message, user_key, reply, preview, delivery_limit)
 
             except InferenceError as exc:
                 log.warning("Chat inference failed: %s", exc)
-                await message.reply(
-                    exc.user_message,
-                    mention_author=False,
-                    allowed_mentions=discord.AllowedMentions.none()
-                )
+                await self.deliver(message, user_key, exc.user_message, preview)
 
             except Exception:
 
@@ -223,12 +295,9 @@ class DodgyDaveBot(commands.Bot):
                     "Dodgy Dave failed to answer"
                 )
 
-                await message.reply(
-                    "I've temporarily misplaced my brain. "
-                    "Give me a moment and try again.",
-                    mention_author=False,
-                    allowed_mentions=discord.AllowedMentions.none()
-                )
+                if preview is None:
+                    await message.reply("I've temporarily misplaced my brain. Give me a moment and try again.",
+                                        mention_author=False, allowed_mentions=discord.AllowedMentions.none())
             else:
                 # Only save a complete exchange after delivery succeeds.
                 try:
@@ -266,6 +335,18 @@ async def ask_ollama(
         return await bot.ai.chat(bot.session, messages, temperature, num_predict)
     except aiohttp.ClientError:
         # Avoid exposing raw server responses, request content or URLs.
+        raise InferenceError("connection") from None
+
+
+async def ask_live(messages, temperature, num_predict, progress):
+    if bot.session is None or bot.ai is None:
+        raise InferenceError("connection")
+    try:
+        return await bot.ai.chat_live(
+            bot.session, messages, temperature, num_predict, progress,
+            MAX_REPLY_CHARS, CONTINUATION_TOKENS
+        )
+    except aiohttp.ClientError:
         raise InferenceError("connection") from None
 
 
@@ -410,7 +491,7 @@ async def memory_status(interaction: discord.Interaction):
             count = await asyncio.to_thread(bot.memory.count, key)
         await interaction.followup.send(
             f"I have {count} saved conversation exchanges for you in this channel. "
-            "Use /forget to delete them. Only relevant or follow-up exchanges are used as AI context.",
+            "Use /forget to delete history and your personal profile here. Use /memories to inspect profile facts.",
             ephemeral=True
         )
     except Exception:
@@ -418,7 +499,7 @@ async def memory_status(interaction: discord.Interaction):
         await interaction.followup.send("Could not check memory. Try again later.", ephemeral=True)
 
 
-@bot.tree.command(name="forget", description="Delete your saved chat history in this channel.")
+@bot.tree.command(name="forget", description="Delete your saved chat history and profile in this channel.")
 @app_commands.describe(confirm="Set to true to permanently clear your saved exchanges here")
 async def forget(interaction: discord.Interaction, confirm: bool):
     if not confirm:
@@ -434,13 +515,72 @@ async def forget(interaction: discord.Interaction, confirm: bool):
         async with bot.user_locks[key]:
             count = await asyncio.to_thread(bot.memory.forget, key)
         await interaction.followup.send(
-            f"Deleted {count} saved exchanges for you in this channel. "
+            f"Deleted {count} saved exchanges and your personal profile in this channel. "
             "This does not delete Discord messages or NAS backups.",
             ephemeral=True
         )
     except Exception:
         log.exception("Failed to delete conversation history")
         await interaction.followup.send("Could not delete memory. Try again later.", ephemeral=True)
+
+
+# --------------------------------------------------
+# OPT-IN PERSONAL MEMORY (all commands are private)
+# --------------------------------------------------
+
+@bot.tree.command(name="profile", description="Enable or disable personal memory for you in this channel.")
+@app_commands.describe(enabled="True opts in; false deletes profile facts (chat history stays until /forget)")
+async def profile_command(interaction: discord.Interaction, enabled: bool):
+    key = (interaction.channel_id, interaction.user.id)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    async with bot.user_locks[key]:
+        await asyncio.to_thread(bot.memory.set_profile, key, enabled)
+    await interaction.followup.send(
+        "Personal memory enabled here. Use /remember or tell me a simple preference. "
+        "Relevant facts may appear in my public replies. Use /memories to inspect, /profile false to disable."
+        if enabled else "Profile disabled and facts deleted here. Use /forget to also delete chat history.",
+        ephemeral=True)
+
+
+@bot.tree.command(name="remember", description="Add or correct one of your own profile preferences.")
+@app_commands.describe(field="Profile field", value="Short non-sensitive preference")
+@app_commands.choices(field=[app_commands.Choice(name=f, value=f) for f in FIELDS])
+async def remember_command(interaction: discord.Interaction, field: str, value: str):
+    key = (interaction.channel_id, interaction.user.id)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        async with bot.user_locks[key]:
+            saved = await asyncio.to_thread(bot.memory.remember, key, field, value)
+        reply = "Preference saved (or corrected)." if saved else "Use /profile enabled:true first."
+    except ValueError as exc:
+        reply = str(exc)
+    await interaction.followup.send(reply, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.tree.command(name="memories", description="Privately inspect your saved profile preferences here.")
+async def memories_command(interaction: discord.Interaction):
+    key = (interaction.channel_id, interaction.user.id)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    async with bot.user_locks[key]:
+        facts = await asyncio.to_thread(bot.memory.facts, key)
+        enabled = await asyncio.to_thread(bot.memory.profile_enabled, key)
+    reply = ("Personal memory: " + ("enabled" if enabled else "disabled") +
+             "\n" + ("\n".join(f"{field}: {value}" for field, value in facts.items()) or "No saved preferences."))
+    for part in discord_chunks(reply):
+        await interaction.followup.send(part, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.tree.command(name="forget_fact", description="Remove one of your own saved profile preferences here.")
+@app_commands.choices(field=[app_commands.Choice(name=f, value=f) for f in FIELDS])
+async def forget_fact_command(interaction: discord.Interaction, field: str):
+    key = (interaction.channel_id, interaction.user.id)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    async with bot.user_locks[key]:
+        removed = await asyncio.to_thread(bot.memory.forget_fact, key, field)
+    await interaction.followup.send(
+        ("Preference deleted." if removed else "No saved preference for that field.") +
+        " Old chat messages may still mention it; /forget clears your stored history and profile.",
+        ephemeral=True)
 
 
 # --------------------------------------------------
@@ -471,7 +611,7 @@ async def calculate_command(interaction: discord.Interaction, expression: str):
 async def botstatus(interaction: discord.Interaction):
 
     await interaction.response.send_message(
-        f"Dodgy Dave 2.4 is online. "
+        f"Dodgy Dave 3.0 is online. "
         f"AI endpoint: `{OLLAMA_URL}` | "
         f"Model: `{OLLAMA_MODEL}` | "
         f"Context: {INFERENCE_SETTINGS.context} tokens | "
@@ -480,7 +620,8 @@ async def botstatus(interaction: discord.Interaction):
         f"CPU threads: {INFERENCE_SETTINGS.threads} | "
         f"Keep-alive: {INFERENCE_SETTINGS.keep_alive} | "
         f"Research: {RESEARCH_SETTINGS.mode} | Wikipedia: {RESEARCH_SETTINGS.wikipedia} | "
-        f"Web search: {bool(RESEARCH_SETTINGS.brave_key)}",
+        f"Web search: {bool(RESEARCH_SETTINGS.brave_key)} | "
+        f"Streaming: {STREAM_REPLIES} | Personal profiles: opt-in",
         ephemeral=True
     )
 
@@ -504,5 +645,6 @@ if __name__ == "__main__":
         )
 
     bot.run(DISCORD_TOKEN)
+
 
 
