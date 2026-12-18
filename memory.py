@@ -6,6 +6,7 @@ from contextlib import closing
 from pathlib import Path
 
 from chat_policy import followup
+from personality import valid_fact, FIELDS
 
 
 class ConversationMemory:
@@ -45,6 +46,73 @@ class ConversationMemory:
                 CREATE INDEX IF NOT EXISTS conversation_scope
                 ON conversation_turns (channel_id, user_id, id)
             """)
+
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS personal_profiles (
+                    channel_id TEXT NOT NULL, user_id TEXT NOT NULL,
+                    PRIMARY KEY (channel_id, user_id)
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS personal_facts (
+                    channel_id TEXT NOT NULL, user_id TEXT NOT NULL,
+                    field TEXT NOT NULL, value TEXT NOT NULL,
+                    PRIMARY KEY (channel_id, user_id, field)
+                )
+            """)
+
+    def profile_enabled(self, key):
+        with closing(self._connect()) as conn:
+            return conn.execute(
+                "SELECT 1 FROM personal_profiles WHERE channel_id=? AND user_id=?",
+                tuple(map(str, key))).fetchone() is not None
+
+    def set_profile(self, key, enabled):
+        scope = tuple(map(str, key))
+        with closing(self._connect()) as conn, conn:
+            if enabled:
+                conn.execute("INSERT OR IGNORE INTO personal_profiles VALUES (?, ?)", scope)
+            else:
+                conn.execute("DELETE FROM personal_facts WHERE channel_id=? AND user_id=?", scope)
+                conn.execute("DELETE FROM personal_profiles WHERE channel_id=? AND user_id=?", scope)
+
+    def facts(self, key):
+        with closing(self._connect()) as conn:
+            rows = conn.execute("""
+                SELECT f.field, f.value FROM personal_facts f
+                JOIN personal_profiles p USING (channel_id, user_id)
+                WHERE f.channel_id=? AND f.user_id=? ORDER BY f.field
+            """, tuple(map(str, key))).fetchall()
+        return dict(rows)
+
+    def remember(self, key, field, value):
+        value = valid_fact(field, value)
+        scope = tuple(map(str, key))
+        with closing(self._connect()) as conn, conn:
+            # One statement gates the write on consent; never recreate after opt-out.
+            return bool(conn.execute("""
+                INSERT INTO personal_facts (channel_id,user_id,field,value)
+                SELECT ?,?,?,? WHERE EXISTS (
+                    SELECT 1 FROM personal_profiles WHERE channel_id=? AND user_id=?
+                )
+                ON CONFLICT(channel_id,user_id,field) DO UPDATE SET value=excluded.value
+            """, (*scope, field, value, *scope)).rowcount)
+
+    def forget_fact(self, key, field):
+        if field not in FIELDS:
+            raise ValueError("Unknown profile field.")
+        with closing(self._connect()) as conn, conn:
+            return bool(conn.execute(
+                "DELETE FROM personal_facts WHERE channel_id=? AND user_id=? AND field=?",
+                (*map(str, key), field)).rowcount)
+
+    def summary(self, key):
+        """Bounded extractive recap of own recent user messages; no invented facts."""
+        if not self.profile_enabled(key):
+            return []
+        exchanges = self.recent(key, 12)
+        return [" ".join(m["content"].split())[:120] for m in exchanges
+                if m["role"] == "user"][-4:]
 
     def recent(self, key, max_messages):
         # Return complete exchanges in chronological order, never orphan replies.
@@ -118,8 +186,12 @@ class ConversationMemory:
 
     def forget(self, key):
         with closing(self._connect()) as conn, conn:
+            scope = tuple(map(str, key))
+            conn.execute("DELETE FROM personal_facts WHERE channel_id=? AND user_id=?", scope)
+            conn.execute("DELETE FROM personal_profiles WHERE channel_id=? AND user_id=?", scope)
             return conn.execute("""
                 DELETE FROM conversation_turns
                 WHERE channel_id = ? AND user_id = ?
             """, tuple(map(str, key))).rowcount
+
 
