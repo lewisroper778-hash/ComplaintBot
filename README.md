@@ -71,18 +71,26 @@ Global slash-command registration can take a little while. Setting `GUILD_ID` ma
 
 Run `python -m unittest discover -s tests -v` from the project directory. Tests cover consent-based profiles, scoped memory isolation, retrieval and deletion, tone and reply context, streaming/continuation and message splitting, arithmetic safety and regression cases, request routing, mocked research providers and grounded-answer fallback, response limits, and mocked Ollama responses (including timings and resource limits). They use temporary databases and do not require a Discord token or a live Ollama instance.
 
-## Dodgy Dave 4.1 — Unfiltered British Banter Edition
+## Dodgy Dave 4.1 — Absolute Menace Edition
 
 This is a personality/routing update, not a new model. Preserve the existing Qwen2.5 3B CPU settings, Discord credentials, `/data` mount, database and research/reminder configuration. No migration, extra model calls or runtime dependencies.
 
 - Ordinary conversation now actively invites dry British humour and occasional natural profanity even without a banter keyword. Short greetings, explicit self-roast requests and insults aimed at Dave stay local; actual factual questions still use the existing research routing.
 - Dave can make self-deprecating comebacks, joke about gaming mishaps and joke with the group about shared situations. He does not have permission to roast other people. Individual roasting requires that speaker's explicit request or an opted-in profile preference. Inside jokes use only relevant, opted-in memories scoped to the speaker and channel.
 - Serious/distress context (including recent same-user turns), supportive mode, opt-out and direct requests to stop banter override the playful tone. Technical/factual/math responses prioritise accuracy. The `/complaint` command also respects these overrides.
-- Default levels are 95 sarcasm, 100 British humour, 90 swearing and 85 friendliness; explicit existing environment values still take precedence. Lower swearing to 0 for clean language. The old 65 setting now permits occasional natural swearing in casual chats.
+- Default levels are 100 sarcasm, 100 British humour, 100 swearing and 85 friendliness; explicit existing environment values still take precedence. Lower swearing to 0 for clean language. The old 65 setting now permits occasional natural swearing in casual chats.
 - Use `/profile enabled:true` then `/remember field:banter value:yes` to welcome playful personal roasting, or `value:no` to opt out. `value:mild` allows situational jokes but no automatic personal roasting. A direct stop request applies to the current reply; use the saved setting for future conversations. `/mode style:supportive` or `technical` is also available. A one-off "roast me" does not save consent.
 - Try "How are you?", "You've played like a toaster" (or "You're a toaster"), "I've lost ten games in a row", "Roast me", "Stop swearing", and a serious question. Compare from two accounts in the same channel, including one with banter disabled. Check `/botstatus` for 4.1.
 
-These are deterministic routing and prompt changes, not a guarantee of humour quality, perfect distress detection, or perfect output compliance from a 3B model. Streaming is unchanged; generated replies are not independently moderated or semantically verified. No shared cross-user profiles or persistent group dossiers are created.
+### Entertainment through ordinary chat (no new commands)
+
+- "I'm bored" or "entertain us" can start a playful would-you-rather in casual mode. "Quiz me", "give us a quiz", "tell me a riddle", "let's play would you rather", "let's play a game" start local games. "Stop game" ends one.
+- Quizzes have three questions and a score; answer A/B/C or the exact answer. For riddles, reply with the answer or prefix a guess with "my guess is"; "I give up" reveals the answer. Guess-the-number uses 1–20 and five guesses. Would-you-rather accepts A/B. Unrelated messages continue through normal routing.
+- Games are private in **state scope**, not message visibility: only the initiating user's answers in that channel control the game. Replies are public as usual. State is ephemeral (15 minutes of inactivity, at most 128 active games, oldest evicted, not persisted across restart; cleared on /forget, profile disable or detected serious context). Game exchanges still use existing chat history. The question banks are finite; recent prompts are avoided when possible. No extra inference or network required.
+- "Call me Captain Bollocks", "my nickname is ..." and similar explicit first-person declarations use the existing preferred-name field when the profile is enabled. Without profile consent no structured nickname is stored. Standard conversation history still applies. Only the speaker's own context can inform callbacks. Deleting the name removes the structured preference; name declarations are excluded from retrieved prompt history, but raw chat remains until /forget.
+- For stories, jokes, comebacks, harmless debates, playful rivalry and gaming/aviation banter, Dave varies between deadpan, absurdity, observational comedy, mock outrage, self-deprecation and dramatic reactions, using one normal model request. He may offer a counterpoint instead of blindly agreeing. Facts, safety, consent and serious contexts override entertainment. No unprompted messages or unsolicited background processing.
+
+These are deterministic game/routing and prompt changes, not a guarantee of humour quality, perfect distress detection, or perfect output compliance from a 3B model. Streaming is unchanged; generated replies are not independently moderated or semantically verified. No shared cross-user profiles or persistent group dossiers are created.
 
 ## Dodgy Dave 4.0 — AI Companion Edition
 
@@ -176,9 +184,9 @@ Normal replies are designed to be concise and natural, with less name repetition
 
 | Environment variable | Default |
 | --- | --- |
-| DAVE_SARCASM | 95 |
+| DAVE_SARCASM | 100 |
 | DAVE_BRITISH_HUMOUR | 100 |
-| DAVE_SWEARING | 90 |
+| DAVE_SWEARING | 100 |
 | DAVE_FRIENDLINESS | 85 |
 
 Values are 0–100 and select coarse prompt behaviours (not literal probabilities). The serious-context override always takes priority.
