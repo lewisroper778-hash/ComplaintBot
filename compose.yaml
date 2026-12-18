@@ -1,0 +1,7 @@
+services:
+  complaintbot:
+    build: .
+    container_name: complaintbot
+    restart: unless-stopped
+    env_file:
+      - .env
