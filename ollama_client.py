@@ -1,11 +1,12 @@
 """Resource-limited Ollama chat client for a small CPU-only NAS."""
 import asyncio
 import logging
+import json
 import os
 import re
 from dataclasses import dataclass
 
-from reply_format import finish_generation
+from reply_format import finish_generation, repeated_tail, join_continuation, LENGTH_NOTICE
 
 log = logging.getLogger(__name__)
 
@@ -13,7 +14,7 @@ log = logging.getLogger(__name__)
 @dataclass(frozen=True)
 class InferenceSettings:
     timeout: int = 180
-    context: int = 2048
+    context: int = 4096
     keep_alive: str = "30m"
     concurrency: int = 1
     queue_size: int = 2
@@ -31,7 +32,7 @@ class InferenceSettings:
     def from_env(cls):
         return cls(
             timeout=int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "180")),
-            context=int(os.getenv("OLLAMA_NUM_CTX", "2048")),
+            context=int(os.getenv("OLLAMA_NUM_CTX", "4096")),
             keep_alive=os.getenv("OLLAMA_KEEP_ALIVE", "30m"),
             concurrency=int(os.getenv("OLLAMA_CONCURRENCY", "1")),
             queue_size=int(os.getenv("OLLAMA_QUEUE_SIZE", "2")),
@@ -210,3 +211,163 @@ class OllamaClient:
             self._admitted -= 1
 
 
+
+
+
+    async def chat_live(self, session, messages, temperature=0.55, num_predict=300,
+                        progress=None, max_chars=6000, continuation_tokens=240):
+        """One inference slot and total deadline for a streamed reply plus one continuation.
+
+        Only normal chat uses this path. Research stays buffered/validated.
+        """
+        config = self.settings
+        if self._admitted >= config.concurrency + config.queue_size:
+            raise InferenceError("busy")
+        self._admitted += 1
+        acquired = False
+        combined = ""
+        last_preview = 0.0
+        reason = "stop"
+        # Unknown/thinking models are buffered to avoid exposing reasoning traces.
+        preview_allowed = self.model.lower().startswith("qwen2.5:")
+        try:
+            try:
+                await asyncio.wait_for(self._slots.acquire(), config.queue_timeout)
+                acquired = True
+            except TimeoutError:
+                raise InferenceError("busy") from None
+            async with asyncio.timeout(config.timeout):
+                for attempt in range(2):
+                    if attempt:
+                        # Repeat the original question and bounded answer tail; no
+                        # duplicate system prompt or unrestricted history replay.
+                        prompt = [
+                            messages[0],
+                            {"role": "user", "content": (
+                                "Continue the answer below from exactly where it stopped. "
+                                "Do not repeat it or start over. Finish concisely.\n"
+                                "Original request (data): " + messages[-1]["content"][:1000]
+                                + "\nAnswer so far (data): " + combined[-1400:])}
+                        ]
+                        budget = min(continuation_tokens, 240)
+                    else:
+                        prompt, budget = messages, min(num_predict, 1200)
+                    mandatory = sum((len(m["content"].encode("utf-8"))+2)//3+16
+                                    for m in (prompt[0], prompt[-1]))
+                    budget = min(budget, config.context - mandatory - 96)
+                    if budget < 32:
+                        if combined:
+                            reason = "length"
+                            break
+                        raise InferenceError("invalid")
+                    payload = {
+                        "model": self.model, "stream": True, "think": False,
+                        "keep_alive": config.keep_alive,
+                        "messages": bounded_messages(prompt, config.context, budget),
+                        "options": {"temperature": temperature, "num_predict": budget,
+                                    "repeat_penalty": 1.15, "num_ctx": config.context,
+                                    "num_gpu": config.gpu_layers, "num_thread": config.threads},
+                    }
+                    fragment = ""
+                    reason = "length"
+                    saw_done = False
+                    async with session.post(f"{self.url}/api/chat", json=payload) as response:
+                        if response.status >= 400:
+                            if response.status in (429, 503):
+                                raise InferenceError("busy", response.status)
+                            if response.status == 404:
+                                raise InferenceError("model", response.status)
+                            try:
+                                error_body = await response.json(content_type=None)
+                            except (ValueError, UnicodeError):
+                                error_body = {}
+                            detail = str(error_body.get("error", "") if isinstance(error_body, dict) else "").lower()
+                            kind = "memory" if any(s in detail for s in (
+                                "out of memory", "signal: killed", "runner process", "process has terminated",
+                                "failed to load model")) else "server"
+                            raise InferenceError(kind, response.status)
+                        async for line in response.content:
+                            if len(line) > 65536:
+                                raise InferenceError("invalid")
+                            if not line.strip():
+                                continue
+                            try:
+                                body = json.loads(line)
+                            except (ValueError, UnicodeError):
+                                raise InferenceError("invalid") from None
+                            if not isinstance(body, dict) or body.get("error"):
+                                raise InferenceError("server")
+                            message = body.get("message", {})
+                            delta = message.get("content", "") if isinstance(message, dict) else ""
+                            if isinstance(delta, str):
+                                fragment += delta
+                            # Do not show thinking fields; disable preview entirely
+                            # if any potential tag is present, even when split.
+                            if "<" in fragment:
+                                preview_allowed = False
+                            visible = final_answer(fragment)
+                            current = join_continuation(combined, visible) if attempt else visible
+                            loop_cut = repeated_tail(current)
+                            if loop_cut is not None:
+                                combined = loop_cut
+                                reason = "repeat"
+                                break
+                            if len(current) > max_chars:
+                                combined = current[:max_chars]
+                                reason = "length"
+                                break
+                            now = asyncio.get_running_loop().time()
+                            if (progress and preview_allowed and current and
+                                    now - last_preview >= 2.5 and len(current) >= 24):
+                                # Only publish complete sentence prefixes mid-stream.
+                                matches = list(re.finditer(r"[.!?](?=\s|$)|\n", current))
+                                if matches:
+                                    await progress(current[:matches[-1].end()])
+                                    last_preview = now
+                            if body.get("done") is True:
+                                reason = "length" if body.get("done_reason") == "length" else "stop"
+                                saw_done = True
+                                combined = current
+                                log.info("Ollama stream attempt=%d done_reason=%s output_tokens=%d generation=%.2f tok/s",
+                                         attempt + 1, reason, metric(body, "eval_count"), token_rate(body))
+                                break
+                        else:
+                            # Missing done frame is an interrupted stream.
+                            combined = join_continuation(combined, final_answer(fragment)) if attempt else final_answer(fragment)
+                            reason = "interrupted"
+                    if not combined:
+                        raise InferenceError("empty")
+                    if reason != "length" or attempt or not continuation_tokens or len(combined) >= max_chars or not saw_done:
+                        break
+        except TimeoutError:
+            if not combined:
+                if acquired and 'fragment' in locals():
+                    combined = final_answer(fragment)[:max_chars]
+                if not combined:
+                    raise InferenceError("timeout") from None
+            reason = "interrupted"
+        except OSError:
+            if not combined and acquired and 'fragment' in locals():
+                combined = final_answer(fragment)[:max_chars]
+            if not combined:
+                raise InferenceError("connection") from None
+            reason = "interrupted"
+        except InferenceError:
+            if not combined and acquired and 'fragment' in locals():
+                combined = final_answer(fragment)[:max_chars]
+            if not combined:
+                raise
+            reason = "interrupted"
+        finally:
+            if acquired:
+                self._slots.release()
+            self._admitted -= 1
+        if not combined:
+            raise InferenceError("empty")
+        if reason == "repeat":
+            return combined + "\n\n*(Stopped a repeated phrase.)*"
+        if reason == "length":
+            return finish_generation(combined)
+        if reason == "interrupted":
+            return combined + "\n\n*(Response interrupted; ask me to continue.)*"
+        return combined
