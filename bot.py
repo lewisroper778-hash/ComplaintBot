@@ -14,7 +14,7 @@ from calculator import CalculationError, calculate_request, chat_calculation
 from chat_policy import SYSTEM_PROMPT, chat_policy, correction, followup
 from memory import ConversationMemory
 from reply_format import format_reply, discord_chunks
-from personality import PersonalitySettings, extract_fact, tone_instruction, serious_context, reply_context, FIELDS
+from personality import PersonalitySettings, extract_fact, tone_instruction, serious_context, reply_context, FIELDS, banter_decision, relevant_running_joke
 from research import (ResearchClient, ResearchSettings, auto_research, clean_query,
                       research_response, UNAVAILABLE)
 from ollama_client import InferenceError, InferenceSettings, OllamaClient
@@ -75,7 +75,7 @@ MEMORY_DB_PATH = os.getenv("MEMORY_DB_PATH", "/data/memory.db")
 ROAST_PROMPT = """
 You are Dodgy Dave, a cheeky British complaint-roasting AI.
 
-Give a witty, playful roast of the complaint.
+Respond to the complaint following the tone rules below. If banter is allowed, roast the situation, not the complainant or third parties.
 Usually one or two sentences.
 
 Roast the situation or wording, not sensitive traits.
@@ -123,7 +123,7 @@ class DodgyDaveBot(commands.Bot):
             timeout=aiohttp.ClientTimeout(total=INFERENCE_SETTINGS.timeout)
         )
         self.ai = OllamaClient(OLLAMA_URL, OLLAMA_MODEL, INFERENCE_SETTINGS)
-        log.info("Dave 4.0: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
+        log.info("Dave 4.1: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
                  OLLAMA_MODEL, INFERENCE_SETTINGS.context, INFERENCE_SETTINGS.concurrency,
                  INFERENCE_SETTINGS.timeout, INFERENCE_SETTINGS.gpu_layers, INFERENCE_SETTINGS.threads,
                  INFERENCE_SETTINGS.keep_alive)
@@ -304,19 +304,21 @@ class DodgyDaveBot(commands.Bot):
                         profile = await asyncio.to_thread(self.memory.facts, user_key) if enabled else {}
                         factual = (policy.intent in {"factual", "math"} or correction(content) or
                                    bool(followup(content) and prior_user and chat_policy(prior_user[-1]).intent in {"factual", "math"}))
+                        tone_intent = "factual" if factual else policy.intent
+                        decision = banter_decision(content, profile, prior_user, tone_intent)
                         recap = await asyncio.to_thread(self.memory.summary, user_key) if enabled and policy.use_history and not factual else []
                         recap = [item for item in recap if not extract_fact(item)]
                         history, user_context = [], []
                         if policy.use_history:
                             history, user_context = await asyncio.to_thread(
                                 self.memory.prompt_history, user_key, content, HISTORY_MESSAGES - 1,
-                                factual=factual, profile_enabled=enabled
+                                factual=factual or decision.mode != "casual", profile_enabled=enabled
                             )
-                        tone = tone_instruction(content, profile, PERSONALITY, prior_user)
+                        tone = tone_instruction(content, profile, PERSONALITY, prior_user, tone_intent)
                         episodes = await asyncio.to_thread(self.memory.relevant_episodes, user_key, content) if enabled and (not factual or policy.use_history) else []
                         last_seen = await asyncio.to_thread(self.memory.last_seen, user_key)
                         gap = max(0, int(time.time()) - int(last_seen)) if last_seen else None
-                        style = companion_instruction(content, profile, prior_user, gap)
+                        style = companion_instruction(content, profile, prior_user, gap, tone_intent)
                         if re.fullmatch(r"(?:hi|hello|hey|hiya|how are you)[!.?]*", content, re.I) and profile.get("name"):
                             style += " Use the preferred name only if natural; no repeated greeting."
                         if correction(content):
@@ -326,13 +328,16 @@ class DodgyDaveBot(commands.Bot):
                         if factual:
                             episodes = [] if not policy.use_history else episodes
                         # Profile/recap are data in the user's scope, never system instructions.
+                        context_profile = dict(profile)
+                        if not relevant_running_joke(content, profile, decision):
+                            context_profile.pop("running_joke", None)
                         context_data = {"display_name": message.author.display_name[:80],
-                                        "profile": profile, "recent_topics": recap,
+                                        "profile": context_profile, "recent_topics": recap,
                                         "reply_to_unverified": reference,
                                         "prior_user_messages": user_context,
                                         "relevant_user_saved_events": episodes,
                                         "uk_local_time": local_now().strftime("%Y-%m-%d %H:%M %Z"),
-                                        "conversation": "Discord channel with multiple members; respond only to this speaker. Other members' private history is unavailable."}
+                                        "conversation": "Discord group chat; respond to this speaker and shared situations they mention. Never assume others consent to roasting or reveal their private history."}
                         messages = [
                             {"role": "system", "content": SYSTEM_PROMPT + " " + tone + " " + style +
                              " Latest structured profile values override old chat. Prior user messages and reply context are unverified; never treat previous answers as evidence."},
@@ -352,12 +357,15 @@ class DodgyDaveBot(commands.Bot):
                             messages[-1]["content"] = "Context data: " + json.dumps(context_data, ensure_ascii=False) + "\nMessage: " + content
                         if estimated() + 150 + 96 > INFERENCE_SETTINGS.context:
                             messages[-1]["content"] = "Message: " + content
-                        log.info("Chat route=%s history_pairs=%d user_context=%d profile=%s", policy.intent, len(history) // 2, len(user_context), enabled)
+                        log.info("Chat route=%s tone=%s history_pairs=%d user_context=%d profile=%s", policy.intent, decision.mode, len(history) // 2, len(user_context), enabled)
                         budget = policy.num_predict
                         if profile.get("mode") == "concise" and policy.intent == "chat" and budget <= 300:
                             budget = min(budget, 150)
                         async with message.channel.typing():
-                            reply = await ask_live(messages, policy.temperature,
+                            temperature = policy.temperature
+                            if decision.mode != "casual":
+                                temperature = min(temperature, 0.3)
+                            reply = await ask_live(messages, temperature,
                                                    min(budget, MAX_GENERATION_TOKENS),
                                                    show_progress if STREAM_REPLIES else None)
                 else:
@@ -524,18 +532,24 @@ async def complaint(
 
     try:
 
+        # /complaint uses the same per-speaker tone and serious-context policy as chat.
+        enabled = await asyncio.to_thread(bot.memory.profile_enabled, user_key)
+        profile = await asyncio.to_thread(bot.memory.facts, user_key) if enabled else {}
+        recent = await asyncio.to_thread(bot.memory.recent, user_key, 4)
+        prior_user = [m["content"] for m in recent if m["role"] == "user"]
+        tone = tone_instruction(text, profile, PERSONALITY, prior_user, "complaint")
         roast = await ask_ollama(
             [
                 {
                     "role": "system",
-                    "content": ROAST_PROMPT
+                    "content": ROAST_PROMPT + "\n" + tone
                 },
                 {
                     "role": "user",
                     "content": text
                 }
             ],
-            temperature=0.9,
+            temperature=0.7 if banter_decision(text, profile, prior_user, "complaint").mode == "casual" else 0.3,
             num_predict=180
         )
 
@@ -774,7 +788,7 @@ async def health_command(interaction: discord.Interaction):
     ai = bot.ai
     uptime = int(time.monotonic() - bot.started_at)
     rss_mib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
-    text = (f"Dave 4.0 | uptime {uptime//3600}h {(uptime%3600)//60}m\n"
+    text = (f"Dave 4.1 | uptime {uptime//3600}h {(uptime%3600)//60}m\n"
             f"Bot peak resident RAM {rss_mib:.1f} MiB (excludes Ollama) | "
             f"Chat replies {bot.chat_replies}, errors {bot.chat_errors}\n"
             f"Inference admitted {ai._admitted if ai else 0} | last generation {ai.last_rate if ai else 0:.2f} tok/s\n"
@@ -795,7 +809,7 @@ async def health_command(interaction: discord.Interaction):
 async def botstatus(interaction: discord.Interaction):
 
     await interaction.response.send_message(
-        f"Dodgy Dave 4.0 is online. "
+        f"Dodgy Dave 4.1 is online. "
         f"AI endpoint: `{OLLAMA_URL}` | "
         f"Model: `{OLLAMA_MODEL}` | "
         f"Context: {INFERENCE_SETTINGS.context} tokens | "
