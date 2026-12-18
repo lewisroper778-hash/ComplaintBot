@@ -47,3 +47,61 @@ def format_reply(text, limit, suffix=""):
         reserved = len(suffix) + len(notice) + 2
         text = complete_prefix(text, max(1, limit - reserved))
     return text + ("\n\n" + notice if notice else "") + suffix
+
+
+
+def discord_chunks(text, limit=1900):
+    """Lossless split at paragraph, sentence or word boundaries (UTF-16 safe)."""
+    limit = max(120, min(1900, int(limit)))
+    chunks = []
+    while text:
+        size = 0
+        end = 0
+        for char in text:
+            units = 2 if ord(char) > 0xFFFF else 1
+            if size + units > limit:
+                break
+            size += units
+            end += 1
+        if end == len(text):
+            chunks.append(text)
+            break
+        prefix = text[:end]
+        # Preserve original whitespace rather than deleting content.
+        cut = end
+        for pattern in (r"\n\n", r"[.!?]\s+", r"\s+"):
+            choices = [m.end() for m in re.finditer(pattern, prefix)
+                       if m.end() >= end // 2]
+            if choices:
+                cut = choices[-1]
+                break
+        chunks.append(text[:cut])
+        text = text[cut:]
+    return chunks
+
+
+def repeated_tail(text):
+    """Detect a 3x repeated tail phrase, including punctuation variations."""
+    matches = list(re.finditer(r"\w+", text.casefold()))
+    tokens = [m.group() for m in matches]
+    for width in range(4, min(30, len(tokens) // 3) + 1):
+        if tokens[-width:] == tokens[-2*width:-width] == tokens[-3*width:-2*width]:
+            cut = matches[-2*width].start()
+            return text[:cut].rstrip()
+    return None
+
+
+def join_continuation(first, second):
+    """Remove a bounded exact textual overlap at the continuation seam."""
+    a, b = first.rstrip(), second.lstrip()
+    if len(a) >= 24 and b.casefold().startswith(a.casefold()):
+        return a + b[len(a):]
+    if not b:
+        return a
+    for n in range(min(400, len(a), len(b)), 11, -1):
+        if a[-n:].casefold() == b[:n].casefold():
+            if (n == len(b) or b[n].isspace() or not b[n].isalnum()):
+                return a + b[n:]
+    if a.endswith(("-", "—")) or b.startswith((".", ",", "!", "?", ";", ":")):
+        return a + b
+    return a + " " + b
