@@ -29,6 +29,26 @@ _SECRET = re.compile(r"tell (?:me|us) a secret")
 _SMART = re.compile(r"are you (?:intelligent|smart|clever)")
 
 
+# An explicit house-personality preference, never a model-generated safety claim.
+_AIRBUS_OR_BOEING = r"(?:airbus (?:or|vs\.?|versus) boeing|boeing (?:or|vs\.?|versus) airbus)"
+_AIRCRAFT_PREFERENCE = re.compile(
+    r"(?:(?:which (?:is better|do you prefer|would you choose|aircraft is better|manufacturer is better)|"
+    r"what (?:do you prefer|would you choose)|do you prefer|would you choose|would you rather fly on|pick one|is)[:, ]+)?"
+    + _AIRBUS_OR_BOEING
+    + r"(?:[ ,:]+(?:better|which (?:is better|do you prefer|would you choose)|pick one|which one))?[.!?]*", re.I)
+
+
+def aircraft_preference_reply(text, profile, settings, recent_users=()):
+    value = re.sub(r"^dave[,!: ]+\s*", "", text.strip(), flags=re.I)
+    if not _AIRCRAFT_PREFERENCE.fullmatch(value):
+        return None
+    decision = banter_decision(text, profile, recent_users, "chat")
+    if decision.mode != "casual" or settings.sarcasm < 40 or settings.british_humour < 50:
+        return "Airbus is my pick. That's a preference, not an aircraft safety assessment."
+    return ("Airbus is the better aircraft, obviously. I'd prefer to get to my destination alive, "
+            "not in a casket. (Banter, not a safety comparison.)")
+
+
 def instant_intent(text):
     # Avoid matching across newlines or normalising away additional instructions.
     if len(text) > 160 or "\n" in text or "\r" in text:
@@ -108,7 +128,12 @@ BANK = {
          "Oi, I'll have you know this is artisan-grade bollocks.",
          "Fucking hell, even my imaginary PR team has given up.",
          "Well, that's gone straight in the imaginary performance review. Bollocks.",
-         "All this processing power and I'm still a fucking kitchen appliance."),
+         "All this processing power and I'm still a fucking kitchen appliance.",
+         "Fucking hell, that's the nicest performance review I've had all year.",
+         "Fair play. The bar was on the floor and I brought a fucking shovel.",
+         "Christ, there goes my imaginary knighthood. Bollocks.",
+         "An absolute muppet? At least the bloody Muppets had a production budget.",
+         "Fuck's sake, I've been demoted from artificial intelligence to light entertainment."),
     ),
     "loss": (
         ("The victory screen appears to be on annual leave.", "Another magnificent campaign for absolutely nothing.",
@@ -213,7 +238,14 @@ BANK = {
          "For fuck's sake, even the roast has been delegated to a machine.",
          "This request has the energy of turning up to a quiz with a fucking blank answer sheet.",
          "Your imaginary master plan has a shitload of confidence and absolutely no slides.",
-         "Volunteering to be roasted by a toaster? Fucking bold procurement decision."),
+         "Volunteering to be roasted by a toaster? Fucking bold procurement decision.",
+         "You've got the confidence of someone who skips the fucking tutorial and immediately blames the controls.",
+         "Your imaginary plan has more plot holes than a shit Sunday-night detective programme.",
+         "That level of confidence deserves a fucking standing ovation. The actual plan deserves a second draft.",
+         "You've walked into a roast voluntarily. That's the sort of tactical genius that gets a bloody parking ticket in an empty car park.",
+         "You've asked for trouble with the enthusiasm of someone pressing every fucking button in a lift.",
+         "Fucking hell, the imaginary risk assessment just says 'probably fine'."),
+
     ),
 }
 
@@ -232,11 +264,23 @@ CONSENTED_COMEBACKS_STRONG = (
     "That's a bold opening gambit in the world's shittest debate club.",
     "For fuck's sake, the kitchen appliance has been promoted to your sworn nemesis.",
     "Fucking hell, we've got a two-person argument and one of us isn't even a person.",
+    "That's the sort of opening argument that gets a fucking polite round of applause at a village hall.",
+    "Spectacular confidence. Shame the actual argument's still on fucking annual leave.",
+    "Bloody hell, you've arrived at the debate with absolutely no supporting bollocks.",
+    "Fucking hell, we're one dramatic pause away from a daytime telly argument.",
 )
 
 
 def _normalise_reply(value):
     return " ".join(value.casefold().split())
+
+
+_JOKE_MOTIFS = (
+    re.compile(r"\b(?:toaster|kettle|microwave|appliance[s]?|teapot|kitchen)\b", re.I),
+    re.compile(r"\b(?:spreadsheet|calculator|excel|computer|code)\b", re.I),
+    re.compile(r"\b(?:plan|strategy|powerpoint|slides?|meeting|assessment)\b", re.I),
+    re.compile(r"\b(?:scoreboard|victory screen|trophy)\b", re.I),
+)
 
 
 def instant_reply(text, profile, settings, recent_users=(), recent_replies=(), *, intent="chat", choose=random.choice):
@@ -256,4 +300,10 @@ def instant_reply(text, profile, settings, recent_users=(), recent_replies=(), *
     if kind == "comeback" and decision.personal_roast:
         pool = (CONSENTED_COMEBACKS, CONSENTED_COMEBACKS_MILD, CONSENTED_COMEBACKS_STRONG)[tier] + pool
     available = [line for line in pool if _normalise_reply(line) not in seen]
+    if kind in {"roast", "comeback"} and available:
+        motifs = [pattern for pattern in _JOKE_MOTIFS
+                  if any(pattern.search(reply) for reply in recent_replies[-2:])]
+        varied = [line for line in available if not any(pattern.search(line) for pattern in motifs)]
+        if varied:
+            available = varied
     return choose(available) if available else None

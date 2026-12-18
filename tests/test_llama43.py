@@ -35,7 +35,7 @@ class RoutingTests(unittest.TestCase):
                      "your a muppet and i'm upset"):
             self.assertIsNone(instant_intent(text))
         question = "Why do aeroplanes fly?"
-        self.assertTrue(auto_research(ResearchSettings(mode="auto"), question, chat_policy(question)))
+        self.assertFalse(auto_research(ResearchSettings(mode="auto"), question, chat_policy(question)))
 
     def test_personal_comebacks_require_consent_and_obey_optouts(self):
         text = "your a muppet"

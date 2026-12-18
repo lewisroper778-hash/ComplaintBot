@@ -10,15 +10,15 @@ from contextlib import suppress
 from collections import defaultdict, OrderedDict
 
 from entertainment import ConversationGames
-from instant_banter import instant_intent, instant_reply
+from instant_banter import instant_intent, instant_reply, aircraft_preference_reply
 from companion import utility, local_now, companion_instruction, natural_reminder, natural_episode
 from calculator import CalculationError, calculate_request, chat_calculation
 from chat_policy import SYSTEM_PROMPT, LLAMA_SYSTEM_PROMPT, chat_policy, correction, followup
 from memory import ConversationMemory
 from reply_format import format_reply, discord_chunks
-from personality import PersonalitySettings, extract_fact, tone_instruction, serious_context, reply_context, FIELDS, banter_decision, relevant_running_joke, entertainment_style
+from personality import PersonalitySettings, extract_fact, tone_instruction, serious_context, reply_context, FIELDS, banter_decision, relevant_running_joke, entertainment_style, stop_banter_reply
 from research import (ResearchClient, ResearchSettings, auto_research, clean_query,
-                      research_response, UNAVAILABLE)
+                      research_response, UNAVAILABLE, local_knowledge_topic)
 from ollama_client import (InferenceError, InferenceSettings, OllamaClient,
                            model_family, route_temperature, supports_preview)
 
@@ -128,7 +128,7 @@ class DodgyDaveBot(commands.Bot):
             timeout=aiohttp.ClientTimeout(total=INFERENCE_SETTINGS.timeout)
         )
         self.ai = OllamaClient(OLLAMA_URL, OLLAMA_MODEL, INFERENCE_SETTINGS)
-        log.info("Dave 4.3: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
+        log.info("Dave 4.3.1: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
                  OLLAMA_MODEL, INFERENCE_SETTINGS.context, INFERENCE_SETTINGS.concurrency,
                  INFERENCE_SETTINGS.timeout, INFERENCE_SETTINGS.gpu_layers, INFERENCE_SETTINGS.threads,
                  INFERENCE_SETTINGS.keep_alive)
@@ -246,7 +246,8 @@ class DodgyDaveBot(commands.Bot):
 
         wait = COOLDOWN_SECONDS - (now - previous)
 
-        if wait > 0:
+        boundary_reply = stop_banter_reply(content)
+        if wait > 0 and boundary_reply is None:
             await self.process_commands(message)
             return
 
@@ -275,10 +276,10 @@ class DodgyDaveBot(commands.Bot):
                     log.info("Discord preview unavailable; final reply will still be attempted")
 
             try:
-                reply = None
+                reply = boundary_reply
                 try:
-                    reminder = natural_reminder(content)
-                    episode = natural_episode(content) if not reminder else None
+                    reminder = natural_reminder(content) if reply is None else None
+                    episode = natural_episode(content) if not reminder and reply is None else None
                     if reminder:
                         minutes, detail = reminder
                         due = int(time.time()) + minutes * 60
@@ -292,6 +293,7 @@ class DodgyDaveBot(commands.Bot):
                 reply = reply or chat_calculation(content) or utility(content)
                 if reply is None:
                     policy = chat_policy(content)
+                    knowledge = local_knowledge_topic(content) if policy.intent == "factual" else None
                     reference = self.own_reply_context(message, user_key)
                     recent = await asyncio.to_thread(self.memory.recent, user_key, 20 if INSTANT_BANTER and instant_intent(content) else 4)
                     prior_user = [m["content"] for m in recent if m["role"] == "user"]
@@ -313,6 +315,8 @@ class DodgyDaveBot(commands.Bot):
                     local_banter = False
                     own_bot_reference = bool(reference and message.reference and
                         self.reply_owners.get(getattr(message.reference.resolved, "id", None)) == user_key)
+                    if reply is None and (not message.reference or own_bot_reference):
+                        reply = aircraft_preference_reply(content, profile, PERSONALITY, prior_user)
                     if (reply is None and INSTANT_BANTER and not fact and
                             (not message.reference or own_bot_reference)):
                         reply = instant_reply(content, profile, PERSONALITY, prior_user,
@@ -353,6 +357,10 @@ class DodgyDaveBot(commands.Bot):
                             style += " " + variation
                         if re.fullmatch(r"(?:hi|hello|hey|hiya|how are you)[!.?]*", content, re.I) and profile.get("name"):
                             style += " Use the preferred name only if natural; no repeated greeting."
+                        if knowledge:
+                            style += " Explain the established concept directly in plain language. Do not claim you searched or invent precise figures."
+                            if knowledge == "aerodynamics":
+                                style += " Explain lift from airflow and pressure distribution around wings and downward deflection of air; avoid the equal-transit-time myth. Explain thrust only as needed."
                         if correction(content):
                             style += " Acknowledge the correction and reconsider; do not defend an old answer or treat it as evidence."
                         if gap is not None and gap > 86400 and not factual:
@@ -399,6 +407,8 @@ class DodgyDaveBot(commands.Bot):
                             messages[-1]["content"] = "Message: " + content
                         log.info("Chat route=%s tone=%s history_pairs=%d user_context=%d profile=%s", policy.intent, decision.mode, len(history) // 2, len(user_context), enabled)
                         budget = policy.num_predict
+                        if knowledge and not re.search(r"\b(?:detail|detailed|thorough|long|comprehensive|step.by.step|full explanation)\b", content, re.I):
+                            budget = min(budget, 180)
                         if profile.get("mode") == "concise" and policy.intent == "chat" and budget <= 300:
                             budget = min(budget, 150)
                         async with message.channel.typing():
@@ -408,7 +418,7 @@ class DodgyDaveBot(commands.Bot):
                                                    min(budget, MAX_GENERATION_TOKENS),
                                                    show_progress if STREAM_REPLIES else None)
                 else:
-                    log.info("Chat route=local_utility (no inference)")
+                    log.info("Chat route=%s (no inference)", "boundary_ack" if boundary_reply else "local_utility")
                 await self.deliver(message, user_key, reply, preview, delivery_limit)
                 self.chat_replies += 1
 
@@ -831,7 +841,7 @@ async def health_command(interaction: discord.Interaction):
     ai = bot.ai
     uptime = int(time.monotonic() - bot.started_at)
     rss_mib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
-    text = (f"Dave 4.3 | uptime {uptime//3600}h {(uptime%3600)//60}m\n"
+    text = (f"Dave 4.3.1 | uptime {uptime//3600}h {(uptime%3600)//60}m\n"
             f"Bot peak resident RAM {rss_mib:.1f} MiB (excludes Ollama) | "
             f"Chat replies {bot.chat_replies}, errors {bot.chat_errors}\n"
             f"Inference admitted {ai._admitted if ai else 0} | last generation {ai.last_rate if ai else 0:.2f} tok/s\n"
@@ -852,7 +862,7 @@ async def health_command(interaction: discord.Interaction):
 async def botstatus(interaction: discord.Interaction):
 
     await interaction.response.send_message(
-        f"Dodgy Dave 4.3 is online. "
+        f"Dodgy Dave 4.3.1 is online. "
         f"AI endpoint: `{OLLAMA_URL}` | "
         f"Model: `{OLLAMA_MODEL}` | "
         f"Context: {INFERENCE_SETTINGS.context} tokens | "

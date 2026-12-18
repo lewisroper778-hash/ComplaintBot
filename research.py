@@ -81,6 +81,46 @@ def clean_query(text):
     return text
 
 
+# A conservative set of stable, self-contained educational questions. Do not
+# bypass research for open-ended, current, numerical or source-seeking requests.
+_AERO_CORE = (
+    r"(?:why|how) (?:do|can) (?:the )?(?:aeroplanes?|airplanes?|planes?|aircraft) "
+    r"(?:fly|stay in the air|stay airborne)"
+    r"|(?:why|how) (?:does|can) (?:an? |the )?(?:aeroplane|airplane|plane|aircraft) "
+    r"(?:fly|stay in the air|stay airborne)"
+    r"|(?:why|how) (?:aeroplanes?|airplanes?|planes?|aircraft) (?:fly|stay in the air|stay airborne)"
+    r"|how (?:(?:do|does) )?(?:aircraft |aeroplane |airplane |plane )?wings? (?:generate|create|produce) lift"
+    r"|how does (?:aerodynamic )?lift work|what is aerodynamic lift"
+)
+_LOCAL_TOPICS = {
+    "aerodynamics": _AERO_CORE,
+    "basic science": (
+        r"why is the sky blue|why (?:does the sky|do sunsets) (?:turn red|look red)"
+        r"|(?:what is|how does) (?:gravity|photosynthesis|evaporation|condensation|magnetism|the water cycle)(?: work)?"
+        r"|why (?:do we have seasons|does ice float|does water freeze)"
+        r"|how (?:do|does) (?:plants make food|rain form|rainbows form|a rainbow form|the seasons change)"
+        r"|what is (?:an atom|a molecule|a prime number|a fraction|the difference between mass and weight)"
+    ),
+}
+_LOCAL_SUFFIX = r"(?: (?:briefly|simply|in detail|in simple terms|in (?:one|two|three|four|five|[1-5]) (?:short )?sentences?))?"
+_AERO_QUESTION = re.compile(
+    r"^(?:please )?(?:explain )?(?:" + _AERO_CORE + r")" + _LOCAL_SUFFIX
+    + r"(?:[.!?]?[ ,]+(?:with sources|include sources|cite sources|with citations|and cite sources))?[.!?]*$", re.I)
+_SOURCE_REQUEST = re.compile(r"\b(?:sources?|citations?|references?|research|search|look up|verify|fact.check|latest|current)\b", re.I)
+
+
+def local_knowledge_topic(text):
+    """Route narrow stable educational topics locally; never classify by keywords alone."""
+    query = clean_query(text)
+    if not query or CURRENT.search(query) or _SOURCE_REQUEST.search(query):
+        return None
+    query = query.strip().rstrip(".?!").strip()
+    for topic, core in _LOCAL_TOPICS.items():
+        if re.fullmatch(r"(?:please )?(?:explain )?(?:" + core + r")" + _LOCAL_SUFFIX, query, re.I):
+            return topic
+    return None
+
+
 def auto_research(settings, text, policy):
     # Never send context, display names or private memory to external providers.
     # Follow-ups and obvious personal queries stay local.
@@ -88,6 +128,7 @@ def auto_research(settings, text, policy):
     local = re.sub(r"^(?:dave[,!: ]+)?(?:please\s+)?(?:can you|could you|would you)\s+(?:tell me|explain|find out)\s+(?:about\s+)?", "", text.strip(), flags=re.I)
     return (settings.mode == "auto" and policy.intent == "factual"
             and not followup(text) and clean_query(text) is not None
+            and local_knowledge_topic(text) is None
             and not re.search(r"\b(?:remember|my|mine|me|i|our|we|us|you|your|pretend|imagine|"
                               r"recommend|roast|joke|opinion|should)\b", local, re.I))
 
@@ -117,6 +158,8 @@ def query_variants(text):
     query = clean_query(text)
     if not query:
         return []
+    if _AERO_QUESTION.search(query) and not CURRENT.search(query):
+        return ["aircraft aerodynamics wing lift airflow pressure difference", query]
     if _FLIGHT_TIME.search(query) and _CAUSAL.search(query) and not CURRENT.search(query):
         return ["flight duration ground speed headwinds tailwinds flight routes", query]
     tokens = re.findall(r"[\w.-]+", query)
@@ -136,6 +179,15 @@ def statements(text):
 def passage_score(query, passage):
     terms = words(query)
     overlap = len(terms & words(passage))
+    if _AERO_QUESTION.search(query):
+        # Answer-bearing physics, not airway routes, flight schedules, or merely
+        # the words "aircraft fly". Require a physical relationship in the sentence.
+        body = re.search(r"\b(?:wings?|airfoils?|aerofoils?|aircraft|aeroplanes?|airplanes?|planes?|lift)\b", passage, re.I)
+        mechanism = re.search(r"\b(?:lift|pressure difference|low(?:er)? pressure|high(?:er)? pressure|downwash|deflect(?:s|ed|ing)? air|airflow|air flow)\b", passage, re.I)
+        relation = re.search(r"\b(?:generat\w*|creat\w*|produc\w*|exert\w*|deflect\w*|push\w*|result\w*|caus\w*|support\w*|counteract\w*|oppos\w*|balanc\w*|arises?|because|due to|force|pressure difference)\b", passage, re.I)
+        # 'Lift' alone (e.g. an aircraft lifted off or a ski lift) is not evidence.
+        physical = re.search(r"\b(?:wings?|airfoils?|aerofoils?|airflow|air flow|pressure|downwash|gravity|weight|upward force|aerodynamic)\b", passage, re.I)
+        return 5 + overlap if body and mechanism and relation and physical else 0
     if _FLIGHT_TIME.search(query) and _CAUSAL.search(query):
         # A place name alone cannot answer a directional flight-duration question.
         if not _CAUSE_TERMS.search(passage):
@@ -149,7 +201,19 @@ def passage_score(query, passage):
         # Prefer explicit mechanisms to broad destination/duration claims.
         mechanism = len(re.findall(r"\b(?:headwinds?|tailwinds?|ground speeds?|jet streams?)\b", passage, re.I))
         return 4 + overlap + min(3, mechanism)
-    return overlap if overlap >= min(2, len(terms)) else 0
+    # Empty/weak keyword matches were able to pass as evidence. Causal
+    # questions need a mechanism, and longer queries need broader coverage.
+    if not terms or overlap < min(2, len(terms)):
+        return 0
+    if len(terms) >= 4 and overlap * 2 < len(terms):
+        return 0
+    if re.match(r"^(?:explain )?(?:why|how (?:do|does|can|did))\b", query, re.I):
+        if not re.search(r"\b(?:because|due to|caus\w*|result\w*|affect\w*|"
+                         r"lead\w*|allow\w*|enabl\w*|produc\w*|generat\w*|"
+                         r"creat\w*|depend\w*|occurs?|happens?|when|through|by|"
+                         r"requir\w*|prevent\w*|reduce\w*|increas\w*)\b", passage, re.I):
+            return 0
+    return overlap
 
 
 def clip_text(text, limit):
@@ -330,9 +394,9 @@ class ResearchClient:
             candidates = [source for group in results for source in group]
             selected = select_sources(query, candidates)
             retried = False
-            # At most one extra lookup when candidates yielded fewer than
-            # two usable sources. Retry only a provider that returned results.
-            if len(selected) < 2 and any(candidates) and len(variants) > 1 and len(self._requests) < self.settings.requests_per_minute:
+            # Don't delay a usable answer just to collect a second source.
+            # At most one extra lookup when none qualify; retry only a responsive provider.
+            if not selected and any(candidates) and len(variants) > 1 and len(self._requests) < self.settings.requests_per_minute:
                 self._requests.append(asyncio.get_running_loop().time())
                 retried = True
                 retry_call = next(call for call, group in zip(calls, results) if any(group))
@@ -522,6 +586,8 @@ def check_answer(answer, sources, query=None):
     claims = cited_claims(answer)
     if not claims:
         return None, "citation_format"
+    if query and _AERO_QUESTION.search(query) and not any(passage_score(query, claim) for claim, _ in claims):
+        return None, "off_topic_answer"
     used = set()
     numbers = lambda s: set(re.findall(r"\d+(?:\.\d+)*", re.sub(r"(?<=\d),(?=\d{3}\b)", "", s)))
     for claim, indices in claims:
@@ -667,7 +733,8 @@ async def research_response(client, session, question, ask, context, limit):
     query = clean_query(question)
     if query is None:
         return "Please use a short, public question without personal details, credentials or links."
-    sources = await client.search(session, query)
+    sources = [source for source in await client.search(session, query)
+               if any(passage_score(query, p) for p in statements(source.excerpt))]
     if not sources:
         log.info("Research returned no usable sources")
         return UNAVAILABLE
