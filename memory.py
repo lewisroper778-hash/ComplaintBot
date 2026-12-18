@@ -6,7 +6,7 @@ from contextlib import closing
 from pathlib import Path
 
 from chat_policy import followup
-from personality import valid_fact, FIELDS
+from personality import valid_fact, FIELDS, extract_fact
 
 
 class ConversationMemory:
@@ -169,6 +169,24 @@ class ConversationMemory:
                 for _, user, reply in sorted(chosen)
                 for role, content in (("user", user), ("assistant", reply))]
 
+    def prompt_history(self, key, query, max_messages, *, factual=False, profile_enabled=False):
+        """Separate unverified prior answers from user statements.
+
+        Profile declarations are omitted when the structured profile is active:
+        its latest value (or deletion) is authoritative. Raw history is retained
+        until the user explicitly deletes it.
+        """
+        rows = self.relevant(key, query, max_messages)
+        history, user_context = [], []
+        for user, assistant in zip(rows[::2], rows[1::2]):
+            if profile_enabled and extract_fact(user["content"]):
+                continue
+            if factual:
+                user_context.append(user["content"][:400])
+            else:
+                history.extend((user, assistant))
+        return history, user_context
+
     def append(self, key, user_message, assistant_message):
         with closing(self._connect()) as conn, conn:
             conn.execute("""
@@ -193,5 +211,3 @@ class ConversationMemory:
                 DELETE FROM conversation_turns
                 WHERE channel_id = ? AND user_id = ?
             """, tuple(map(str, key))).rowcount
-
-
