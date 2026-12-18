@@ -12,7 +12,7 @@ log = logging.getLogger(__name__)
 class InferenceSettings:
     timeout: int = 180
     context: int = 2048
-    keep_alive: str = "5m"
+    keep_alive: str = "30m"
     concurrency: int = 1
     queue_size: int = 2
     queue_timeout: int = 20
@@ -30,7 +30,7 @@ class InferenceSettings:
         return cls(
             timeout=int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "180")),
             context=int(os.getenv("OLLAMA_NUM_CTX", "2048")),
-            keep_alive=os.getenv("OLLAMA_KEEP_ALIVE", "5m"),
+            keep_alive=os.getenv("OLLAMA_KEEP_ALIVE", "30m"),
             concurrency=int(os.getenv("OLLAMA_CONCURRENCY", "1")),
             queue_size=int(os.getenv("OLLAMA_QUEUE_SIZE", "2")),
             queue_timeout=int(os.getenv("OLLAMA_QUEUE_TIMEOUT_SECONDS", "20")),
@@ -104,6 +104,17 @@ def bounded_messages(messages, context, num_predict):
     return [messages[0], *kept, messages[-1]]
 
 
+def metric(body, key):
+    """Accept only bounded numeric API counters, never arbitrary response text."""
+    value = body.get(key)
+    return value if type(value) is int and 0 <= value <= 10**18 else 0
+
+
+def token_rate(body):
+    duration = metric(body, "eval_duration")
+    return metric(body, "eval_count") * 1e9 / duration if duration else 0.0
+
+
 class OllamaClient:
     def __init__(self, url, model, settings):
         self.url = url.rstrip("/")
@@ -112,12 +123,13 @@ class OllamaClient:
         self._slots = asyncio.Semaphore(settings.concurrency)
         self._admitted = 0
 
-    async def chat(self, session, messages, temperature=0.7, num_predict=350):
+    async def chat(self, session, messages, temperature=0.2, num_predict=200):
         config = self.settings
         # No await between checking and incrementing: atomic within one event loop.
         if self._admitted >= config.concurrency + config.queue_size:
             raise InferenceError("busy")
         self._admitted += 1
+        queued_at = asyncio.get_running_loop().time()
         acquired = False
         try:
             try:
@@ -170,9 +182,21 @@ class OllamaClient:
                         reply = final_answer(body["message"].get("content"))
                         if not reply:
                             raise InferenceError("empty")
-                        log.info("Ollama model=%s elapsed=%.1fs done_reason=%s",
-                                 self.model, asyncio.get_running_loop().time() - started,
-                                 body.get("done_reason") if body.get("done_reason") in ("stop", "length") else "other")
+                        log.info(
+                            "Ollama model=%s queue=%.2fs elapsed=%.2fs load=%.2fs "
+                            "prompt_tokens=%d output_tokens=%d generation=%.2f tok/s "
+                            "history_pairs=%d temperature=%.2f done_reason=%s",
+                            self.model, started - queued_at,
+                            asyncio.get_running_loop().time() - started,
+                            metric(body, "load_duration") / 1e9,
+                            metric(body, "prompt_eval_count"), metric(body, "eval_count"),
+                            token_rate(body), max(0, (len(payload["messages"]) - 2) // 2),
+                            temperature,
+                            body.get("done_reason") if body.get("done_reason") in ("stop", "length") else "other"
+                        )
+                        if body.get("done_reason") == "length":
+                            # Avoid silently presenting truncated output as complete.
+                            reply += "\n\n*(Reply reached my length limit.)*"
                         return reply
             except TimeoutError:
                 raise InferenceError("timeout") from None
@@ -182,3 +206,4 @@ class OllamaClient:
             if acquired:
                 self._slots.release()
             self._admitted -= 1
+
