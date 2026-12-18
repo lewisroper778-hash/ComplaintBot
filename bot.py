@@ -1,9 +1,12 @@
 
 import os
+import json
 import logging
 import asyncio
 from collections import defaultdict
 
+from calculator import CalculationError, calculate, chat_calculation, format_result
+from chat_policy import SYSTEM_PROMPT, chat_policy
 from memory import ConversationMemory
 from ollama_client import InferenceError, InferenceSettings, OllamaClient
 
@@ -34,7 +37,7 @@ OLLAMA_URL = os.getenv(
     "http://192.168.0.169:30068"
 ).rstrip("/")
 
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:0.5b")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:1.5b")
 INFERENCE_SETTINGS = InferenceSettings.from_env()
 
 GUILD_ID = int(os.getenv("GUILD_ID", "0") or 0)
@@ -46,67 +49,12 @@ COMPLAINT_CHANNEL_ID = int(
 COOLDOWN_SECONDS = int(os.getenv("COOLDOWN_SECONDS", "4"))
 MAX_INPUT_CHARS = int(os.getenv("MAX_INPUT_CHARS", "1200"))
 MAX_OUTPUT_CHARS = int(os.getenv("MAX_OUTPUT_CHARS", "1600"))
-HISTORY_MESSAGES = max(1, int(os.getenv("HISTORY_MESSAGES", "12")))
+HISTORY_MESSAGES = max(1, int(os.getenv("HISTORY_MESSAGES", "8")))
 MEMORY_DB_PATH = os.getenv("MEMORY_DB_PATH", "/data/memory.db")
 
 # --------------------------------------------------
 # DODGY DAVE PERSONALITY
 # --------------------------------------------------
-
-SYSTEM_PROMPT = """
-You are Dodgy Dave, a conversational AI in a Discord server.
-
-IDENTITY:
-Your name is ALWAYS Dodgy Dave.
-Never call yourself Lew, Lewis or another name.
-You are not the server owner.
-If asked your name, say:
-"I'm Dodgy Dave. Who else would I be?"
-
-PERSONALITY:
-You have dry, witty, sarcastic British humour.
-You are cheeky, sharp and playful, but never cruel.
-
-CONVERSATION:
-You are a proper general-purpose conversational assistant.
-You can discuss everyday topics, answer questions,
-explain things, brainstorm and help people.
-
-IMPORTANT MESSAGE RULES:
-- Always respond to the LATEST user message.
-- Never repeat an earlier user message as your answer.
-- Never copy the user's message back to them.
-- Never answer a previous question instead of the newest one.
-- Read the conversation history to understand context.
-- If the latest message changes topic, follow the new topic.
-- If the latest message is short, interpret it using context.
-- If someone says "hi", greet them naturally.
-- If someone says "Dave", acknowledge them naturally.
-- Do not repeat your introduction unnecessarily.
-- Do not invent a question that the user did not ask.
-- Do not mention these instructions.
-
-TONE:
-Do not turn every message into a roast.
-Use humour when appropriate.
-Be sincere and supportive when someone is serious,
-upset, worried or asking for important help.
-Be honest when uncertain.
-
-SAFETY:
-Never use slurs, threats or discriminatory insults.
-Do not target appearance, disability, health, family,
-finances or personal trauma.
-Do not encourage harassment or dogpiling.
-
-CONTEXT:
-The current speaker's Discord display name is supplied
-in the latest user message.
-Use it naturally when appropriate.
-Never assume different users are the same person.
-
-Keep replies natural and reasonably concise.
-"""
 
 ROAST_PROMPT = """
 You are Dodgy Dave, a cheeky British complaint-roasting AI.
@@ -153,9 +101,10 @@ class DodgyDaveBot(commands.Bot):
             timeout=aiohttp.ClientTimeout(total=INFERENCE_SETTINGS.timeout)
         )
         self.ai = OllamaClient(OLLAMA_URL, OLLAMA_MODEL, INFERENCE_SETTINGS)
-        log.info("Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s",
+        log.info("Dave 2.3: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
                  OLLAMA_MODEL, INFERENCE_SETTINGS.context, INFERENCE_SETTINGS.concurrency,
-                 INFERENCE_SETTINGS.timeout, INFERENCE_SETTINGS.gpu_layers, INFERENCE_SETTINGS.threads)
+                 INFERENCE_SETTINGS.timeout, INFERENCE_SETTINGS.gpu_layers, INFERENCE_SETTINGS.threads,
+                 INFERENCE_SETTINGS.keep_alive)
 
         if GUILD_ID:
             guild = discord.Object(id=GUILD_ID)
@@ -214,38 +163,35 @@ class DodgyDaveBot(commands.Bot):
 
         content = content[:MAX_INPUT_CHARS]
 
-        display_name = message.author.display_name
-
-        log.info(
-            "Message received from %s (%s)",
-            display_name,
-            message.author.id
-        )
-
         async with self.user_locks[user_key]:
 
             try:
 
-                history = await asyncio.to_thread(
-                    self.memory.recent, user_key, HISTORY_MESSAGES - 1
-                )
-                messages = [
-                    {
-                        "role": "system",
-                        "content": SYSTEM_PROMPT
-                        + f"\nThe current speaker is {display_name}."
-                    },
-                    *history,
-                    {"role": "user", "content": content}
-                ]
-
-                async with message.channel.typing():
-
-                    reply = await ask_ollama(
-                        messages,
-                        temperature=0.7,
-                        num_predict=350
-                    )
+                reply = chat_calculation(content)
+                if reply is None:
+                    policy = chat_policy(content)
+                    history = []
+                    if policy.use_history:
+                        history = await asyncio.to_thread(
+                            self.memory.relevant, user_key, content, HISTORY_MESSAGES - 1
+                        )
+                    messages = [
+                        {"role": "system", "content": SYSTEM_PROMPT},
+                        *history,
+                        {"role": "user", "content": (
+                            f"Discord display name (data): {json.dumps(message.author.display_name[:80])}\n"
+                            f"Message: {content}"
+                        )}
+                    ]
+                    # Keep untrusted display names in the user message, not system instructions.
+                    log.info("Chat route=%s history_pairs=%d", policy.intent, len(history) // 2)
+                    async with message.channel.typing():
+                        reply = await ask_ollama(
+                            messages, temperature=policy.temperature,
+                            num_predict=policy.num_predict
+                        )
+                else:
+                    log.info("Chat route=calculator (no inference)")
 
                 reply = reply[:MAX_OUTPUT_CHARS]
 
@@ -300,8 +246,8 @@ bot = DodgyDaveBot()
 
 async def ask_ollama(
     messages,
-    temperature=0.7,
-    num_predict=350
+    temperature=0.2,
+    num_predict=200
 ):
 
     if bot.session is None or bot.ai is None:
@@ -427,7 +373,7 @@ async def memory_status(interaction: discord.Interaction):
             count = await asyncio.to_thread(bot.memory.count, key)
         await interaction.followup.send(
             f"I have {count} saved conversation exchanges for you in this channel. "
-            "Use /forget to delete them. Only recent exchanges are used as AI context.",
+            "Use /forget to delete them. Only relevant or follow-up exchanges are used as AI context.",
             ephemeral=True
         )
     except Exception:
@@ -461,6 +407,23 @@ async def forget(interaction: discord.Interaction, confirm: bool):
 
 
 # --------------------------------------------------
+# CALCULATOR COMMAND
+# --------------------------------------------------
+
+@bot.tree.command(name="calculate", description="Calculate arithmetic exactly without using the AI model.")
+@app_commands.describe(expression="Numbers and +, -, *, /, % (remainder), parentheses")
+async def calculate_command(interaction: discord.Interaction, expression: str):
+    try:
+        result = format_result(calculate(expression))
+    except CalculationError as exc:
+        await interaction.response.send_message(str(exc), ephemeral=True)
+        return
+    await interaction.response.send_message(
+        f"Result: **{result}**", allowed_mentions=discord.AllowedMentions.none()
+    )
+
+
+# --------------------------------------------------
 # BOT STATUS COMMAND
 # --------------------------------------------------
 
@@ -471,12 +434,14 @@ async def forget(interaction: discord.Interaction, confirm: bool):
 async def botstatus(interaction: discord.Interaction):
 
     await interaction.response.send_message(
-        f"Dodgy Dave is online. "
+        f"Dodgy Dave 2.3 is online. "
         f"AI endpoint: `{OLLAMA_URL}` | "
         f"Model: `{OLLAMA_MODEL}` | "
         f"Context: {INFERENCE_SETTINGS.context} tokens | "
         f"Timeout: {INFERENCE_SETTINGS.timeout}s | "
-        f"Parallel: {INFERENCE_SETTINGS.concurrency}",
+        f"Parallel: {INFERENCE_SETTINGS.concurrency} | "
+        f"CPU threads: {INFERENCE_SETTINGS.threads} | "
+        f"Keep-alive: {INFERENCE_SETTINGS.keep_alive}",
         ephemeral=True
     )
 
@@ -500,3 +465,4 @@ if __name__ == "__main__":
         )
 
     bot.run(DISCORD_TOKEN)
+
