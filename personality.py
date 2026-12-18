@@ -149,7 +149,7 @@ def tone_instruction(text, profile, settings, recent=(), intent="chat"):
     else:
         parts.append("Keep sarcasm minimal.")
     if settings.swearing >= 80:
-        parts.append("Swear naturally when it improves the line: bloody hell, bollocks, shit, fuck, for fuck's sake. Don't sanitise normal banter or cram profanity into every reply.")
+        parts.append("Swear naturally: bloody hell, bollocks, shit, fuck, for fuck's sake. In relaxed banter use strong profanity when it lands; do not apologise for it, censor it with asterisks, or force it into every sentence. Prefer one sharp line over a string of swear words.")
     elif settings.swearing >= 50:
         parts.append("Use occasional natural British profanity: bloody hell, bollocks or shit. Don't force it.")
     elif settings.swearing > 0:
@@ -161,7 +161,7 @@ def tone_instruction(text, profile, settings, recent=(), intent="chat"):
     else:
         parts.append("Use neutral phrasing.")
     if decision.personal_roast and settings.sarcasm >= 40:
-        parts.append("The current speaker welcomes light roasting: tease their choices or harmless mishaps, never identity, vulnerabilities or appearance. Stop if unwelcome.")
+        parts.append("The current speaker welcomes light roasting: a cheeky comeback about their choices or harmless mishaps is welcome, never identity, vulnerabilities or appearance. Keep it playful, not cruel. Stop if unwelcome.")
     else:
         parts.append("Roast the situation, yourself or the absurdity, not a person. Insults aimed at you are not consent to insult back; respond with self-deprecating wit.")
     parts.append("Never target another member or repeat slurs. Group jokes may target shared situations, not individuals. Only recall an inside joke saved by this speaker when relevant; never invent shared memories.")
