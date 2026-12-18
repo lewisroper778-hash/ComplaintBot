@@ -55,7 +55,8 @@ This compose file deliberately contains only ComplaintBot. It reuses your existi
 ## 5. Discord commands
 
 - `/complaint text:<your complaint>` — generate a roast.
-- `/botstatus` — show Dave version, model, AI endpoint and inference settings.
+- `/botstatus` — show Dave version, model, AI endpoint, inference and research settings.
+- `/research question:Why do aeroplanes fly?` — explicitly search enabled external providers for a public question (when enabled).
 - `/calculate expression:(180-45+27)/2+19` — exact arithmetic (returns 100 without Ollama).
 - `/memory` — privately show how many conversation exchanges you have saved in this channel.
 - `/forget confirm:true` — delete your own saved exchanges in this channel (requires confirmation).
@@ -64,9 +65,9 @@ Global slash-command registration can take a little while. Setting `GUILD_ID` ma
 
 ## 6. Tests
 
-Run `python -m unittest discover -s tests -v` from the project directory. Tests cover memory isolation, retrieval and deletion, arithmetic safety and regression cases, request routing, and mocked Ollama responses (including timings and resource limits). They use temporary databases and do not require a Discord token or a live Ollama instance.
+Run `python -m unittest discover -s tests -v` from the project directory. Tests cover memory isolation, retrieval and deletion, arithmetic safety and regression cases, request routing, mocked research providers and grounded-answer fallback, response limits, and mocked Ollama responses (including timings and resource limits). They use temporary databases and do not require a Discord token or a live Ollama instance.
 
-## Dave 2.3: accuracy and CPU-friendly Qwen2.5 1.5B
+## Dave 2.4: accuracy and CPU-friendly Qwen2.5 1.5B
 
 The default is now `qwen2.5:1.5b`, matching the recommended TrueNAS model; an explicit `OLLAMA_MODEL` still overrides it. Download it in Ollama before switching if needed. This update does not install or change Ollama itself. Defaults for the i7-6700 / 12 GB RAM / GT 710:
 
@@ -83,11 +84,34 @@ The default is now `qwen2.5:1.5b`, matching the recommended TrueNAS model; an ex
 
 ### Accuracy and response speed
 
-Normal chat uses a shorter personality prompt and request-specific temperature/output limits: mathematical questions 0.0/240 tokens, factual questions 0.2/200, creative requests 0.8/300 and casual chat 0.55/120. The complaint roast retains its own style/settings. Classification is heuristic, not a guarantee of accuracy. Dave still uses a local small model with no live web lookup or independent factual verification.
+Normal chat uses a shorter personality prompt and request-specific temperature/output limits: mathematical questions 0.0/240 tokens, factual questions 0.1/160, creative requests 0.8/300 and casual chat 0.55/120. The complaint roast retains its own style/settings. Classification is heuristic, not a guarantee of accuracy. Without enabled research, Dave still uses only a local small model and cannot independently verify factual claims.
 
 The built-in arithmetic calculator supports decimal numbers, parentheses, unary signs, addition, subtraction, multiplication, division and remainder (%). It uses exact rational arithmetic and a restricted syntax tree; there is no arbitrary code execution. Expressions are bounded in length, complexity and numeric magnitude. Powers, floor division, functions and code are rejected. Non-integer results are returned as an exact fraction and, where useful, a decimal approximation.
 
 Simple arithmetic requests in ordinary chat, plus strictly recognised passenger-count problems (up to four stops, with integer or half-passenger departures and integer arrivals), are solved directly without loading or consulting the model. For example, 180 passengers minus 45 plus 27, then half remain plus 19, produces **100**. Other word problems fall back to the model; for a guaranteed calculation, provide the explicit arithmetic expression with /calculate. Standalone /calculate does not add to conversation memory; successful ordinary chat calculations are saved like other chat replies.
+
+### Optional external research (Dave 2.4)
+
+Research is **off by default**. To enable it, edit the **ComplaintBot** app environment on TrueNAS (not Ollama), retain the existing storage mapping, then redeploy that app. No additional model or separate service is required.
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| RESEARCH_MODE | off | off = local only; manual = /research only; auto = eligible factual chat plus /research |
+| RESEARCH_WIKIPEDIA | true | Enable English Wikipedia retrieval (no key) |
+| BRAVE_SEARCH_API_KEY | empty | Optional Brave Search API key; enables general web snippets |
+| RESEARCH_TIMEOUT_SECONDS | 8 | Per-provider request deadline |
+| RESEARCH_REQUESTS_PER_MINUTE | 12 | Global per-bot limit on outgoing provider requests (both providers count separately) |
+| RESEARCH_USER_AGENT | ComplaintBot/2.4 (Discord research assistant) | Descriptive Wikimedia user-agent; add your public contact URL/email as appropriate |
+
+For automatic research set `RESEARCH_MODE=auto`. For privacy-conscious manual use set `RESEARCH_MODE=manual`. Wikipedia needs no API key. For broader web coverage, create a [Brave Search API key](https://api-dashboard.search.brave.com/) and set it in the TrueNAS app environment only. Check the provider's pricing and account limits; never expose or commit the key. See the [Brave web search API](https://api-dashboard.search.brave.com/api-reference/web/search/get) and [MediaWiki TextExtracts API](https://www.mediawiki.org/wiki/Extension:TextExtracts).
+
+**Privacy:** Before enabling research, notify Discord members that eligible public questions are transmitted to the configured external providers and may be retained under those providers' terms. The bot sends only the current question; it does not automatically attach saved SQLite history, display names, Discord IDs or tokens. It blocks some obvious credentials, contacts and URLs, but this heuristic cannot detect all personal information. Do not send private or confidential content in a research-enabled channel. Manual /research is not saved to SQLite; automatic research answers in ordinary chat retain the existing per-user/channel memory behavior. Set mode back to off to disable all external queries.
+
+Research performs at most one lookup per enabled provider, with a global single active lookup, bounded response sizes, no redirects, and no fetching arbitrary result URLs. The top two relevant excerpts are supplied as untrusted data to Ollama in a short separate prompt, with no prior chat. The model is asked to cite each claim and use only those excerpts. Source indices, lexical overlap and numbers are checked, and links are appended by the bot from the actual retrieved URLs. If the model makes unsupported numeric claims, fabricates citations, or fails to produce an acceptable answer, the bot returns a clearly labelled source excerpt or states that it cannot verify the answer. If providers time out, are rate limited or return nothing relevant, there is no speculative AI fallback. Current/live questions require web search rather than Wikipedia alone; web snippets themselves may still be stale.
+
+This is **not** full semantic fact-checking or full-page browsing. Search ranking, source reliability, passage relevance and model interpretation can still be wrong. Wikipedia is a general reference; Brave returns snippets, not a guarantee of authoritative sources. Inspect the linked sources before relying on important answers. Research may add up to the configured lookup deadline plus normal model generation. For best performance use short questions, and keep the existing four threads, one inference slot and 2048 token context. The calculator remains entirely local and skips research.
+
+Responses now prefer complete sentence/word boundaries and preserve an explicit length notice or source links within the configured Discord message budget instead of abruptly slicing the text.
 
 ### Diagnostics
 
@@ -104,4 +128,5 @@ See [Ollama chat API](https://docs.ollama.com/api/chat), [thinking controls](htt
 - If the bot cannot reach Ollama, test `http://YOUR_OLLAMA_HOST:YOUR_OLLAMA_PORT/api/tags` from the machine/container network where ComplaintBot runs.
 - If that address works on your PC but not inside the bot container, check TrueNAS app networking and firewall rules. Do not make Ollama publicly accessible to fix this.
 - If Discord commands do not appear, confirm the bot was invited with the `applications.commands` scope and check the container logs.
+
 
