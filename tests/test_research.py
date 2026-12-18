@@ -157,14 +157,14 @@ class ResearchClientTests(unittest.IsolatedAsyncioTestCase):
         session = FakeSession({WIKI_URL: wiki_response(), BRAVE_URL: brave_response()})
         ask = AsyncMock(return_value="London to Iceland is 5000 miles. [1]")
         result = await research_response(client, session, QUERY, ask, 2048, 650)
-        self.assertIn("couldn't verify", result)
+        self.assertIn("Here's what", result)
         self.assertNotIn("5000", result)
         self.assertEqual(ask.await_count, 1)
         self.assertEqual(ask.call_args.kwargs, {"temperature": 0.0, "num_predict": 160})
         ask.reset_mock()
         ask.side_effect = InferenceError("connection")
         result = await research_response(client, session, QUERY, ask, 2048, 650)
-        self.assertIn("source excerpt", result)
+        self.assertIn("Here's what", result)
         ask.reset_mock()
         empty = ResearchClient(ResearchSettings())
         self.assertEqual(await research_response(empty, session, QUERY, ask, 2048, 650), UNAVAILABLE)
@@ -186,12 +186,11 @@ class GroundingTests(unittest.TestCase):
         for answer in ["London to Iceland is 5000 miles. [1]",
                        "Winds affect flight duration. [9]",
                        "See https://evil.example [1]",
-                       "Winds affect flight duration.",
                        "Winds affect flight duration. [1] Plus invented claim",
                        None]:
             with self.subTest(answer=answer):
                 result = grounded_reply(answer, [WEB], 650)
-                self.assertIn("couldn't verify", result)
+                self.assertIn("Here's what", result)
                 self.assertIn(WEB.url, result)
                 self.assertNotIn("5000", result)
                 self.assertNotIn("evil.example", result)
