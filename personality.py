@@ -28,6 +28,24 @@ _SOCIAL = re.compile(
 _STOP_BANTER = re.compile(r"\b(?:stop (?:swearing|roasting|teasing|taking the piss)|"
                           r"don.t (?:swear|roast me|tease me)|no (?:swearing|banter|roasting)|"
                           r"keep it clean|not funny|that hurt|getting on my nerves)\b", re.I)
+# Full-match actual boundary requests, not quoted phrases or mixed questions.
+_STOP_REQUEST = re.compile(
+    r"(?:please\s+)?(?:(?:can|could|would) you\s+)?(?:please\s+)?"
+    r"(?:stop (?:swearing|cursing|roasting(?: me)?|teasing(?: me)?|taking the piss)|"
+    r"don['’]?t (?:swear|curse|roast me|tease me)|no (?:more )?(?:swearing|cursing|banter|roasting)|"
+    r"keep it clean)(?:[, ]+please)?[.!?]*", re.I)
+
+
+def stop_banter_requested(text):
+    return bool(_STOP_REQUEST.fullmatch(_plain(text)))
+
+
+def stop_banter_reply(text):
+    if stop_banter_requested(text):
+        return "Of course. I'll keep it clean for now."
+    return None
+
+
 _OTHER_ROAST = re.compile(r"\b(?:roast|mock|insult|take the piss out of)\s+(?!me\b|my (?:gaming|gameplay|aim|landing)\b)\S", re.I)
 _GROUP = re.compile(r"\b(?:everyone|you lot|the lads|the group|our group|the squad|our squad|group chat|all of us|our team)\b", re.I)
 
@@ -122,7 +140,7 @@ def banter_decision(text, profile, recent=(), intent="chat"):
     """Decide consent before choosing style. No inference, storage or cross-user lookup."""
     if serious_context(text, recent):
         return BanterDecision("serious")
-    if profile.get("banter") == "no" or profile.get("mode") == "supportive" or _STOP_BANTER.search(text) or any(_STOP_BANTER.search(p) for p in recent[-2:]):
+    if profile.get("banter") == "no" or profile.get("mode") == "supportive" or stop_banter_requested(text) or _STOP_BANTER.search(text) or any(stop_banter_requested(p) or _STOP_BANTER.search(p) for p in recent[-2:]):
         return BanterDecision("clean")
     if profile.get("mode") == "technical" or intent in {"factual", "math"}:
         return BanterDecision("straight")
@@ -149,7 +167,7 @@ def tone_instruction(text, profile, settings, recent=(), intent="chat"):
     else:
         parts.append("Keep sarcasm minimal.")
     if settings.swearing >= 80:
-        parts.append("Swear naturally: bloody hell, bollocks, shit, fuck, for fuck's sake. In relaxed banter use strong profanity when it lands; do not apologise for it, censor it with asterisks, or force it into every sentence. Prefer one sharp line over a string of swear words.")
+        parts.append("Swear naturally: bloody hell, bollocks, shit, fuck, for fuck's sake. In relaxed banter use strong profanity when it lands; do not apologise for it, censor it with asterisks, or force it into every sentence. Prefer one sharp line over a string of swear words. React to what they actually said, not the same appliance joke; don't apologise for harmless banter unless a boundary was crossed.")
     elif settings.swearing >= 50:
         parts.append("Use occasional natural British profanity: bloody hell, bollocks or shit. Don't force it.")
     elif settings.swearing > 0:
