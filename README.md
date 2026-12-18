@@ -71,7 +71,19 @@ Global slash-command registration can take a little while. Setting `GUILD_ID` ma
 
 Run `python -m unittest discover -s tests -v` from the project directory. Tests cover consent-based profiles, scoped memory isolation, retrieval and deletion, tone and reply context, streaming/continuation and message splitting, arithmetic safety and regression cases, request routing, mocked research providers and grounded-answer fallback, response limits, and mocked Ollama responses (including timings and resource limits). They use temporary databases and do not require a Discord token or a live Ollama instance.
 
-## Dodgy Dave 4.3 — Llama Edition
+## Dodgy Dave 4.3.1 — Intelligence and Research Fix
+
+- Stable, narrowly matched educational questions (e.g. why aeroplanes fly, how wings generate lift, what photosynthesis is, why the sky is blue) use the local factual model rather than automatically contacting research providers. The default short-answer budget is capped at 180 tokens; detailed requests retain the existing larger budget. Current facts, ambiguous or more specific questions, explicit source requests, and manual /research retain the research path. This is a conservative pattern-based router, not a general knowledge classifier. The local model can still make mistakes.
+- Explicit research into why aeroplanes fly rewrites the query toward aerodynamics, wing lift, airflow and pressure. It requires explanatory physics passages, not airway routes or mere keyword matches; answer validation and fallback use the same relevance gate. Other causal questions require explanatory evidence and longer queries require more keyword coverage. This is still heuristic, not semantic fact-checking.
+- Search retries only if the first lookup returns candidates but no usable evidence. A single useful result does not trigger another request just to find a second source. Existing privacy, provider limits, caching, citation checks, deterministic research temperature and one-inference budget are unchanged.
+- Standalone requests such as "Dave, stop swearing", "please keep it clean" and "no more swearing" receive an immediate clean acknowledgement without contacting Ollama, even during the ordinary chat cooldown. They remain serialized with any in-progress reply for that member. The same-user recent-turn suppression applies to the next two saved exchanges, not other members. Use the existing opt-in profile setting for a lasting banter opt-out.
+- More varied consent-aware roast/comeback lines, plus recent joke motif avoidance (not just exact repetition). Serious contexts, individual opt-outs and configured personality levels still take precedence.
+- Natural preference questions like "Airbus or Boeing?", "Boeing vs Airbus", or "Which is better, Airbus or Boeing?" get Dave's authored Airbus preference and the owner's casket punchline, explicitly described as banter rather than a safety assessment. Serious/clean contexts receive a non-morbid preference. Actual safety, accident statistics, engineering or performance questions do not match this joke route. No separate slash command, external call or inference for the preference.
+- Llama 3.2 3B remains the default; Qwen models and existing CPU, storage, memory, reminders, research, streaming and commands are retained. No migrations, new dependencies or environment changes required.
+
+Regression tests use mocked provider results (including a deliberately irrelevant airway article) and mocked Discord/Ollama interactions. Live response quality and time on the NAS still require confirmation.
+
+## Dodgy Dave 4.3 — Llama Edition (historical)
 
 Default model: `llama3.2:3b` (text only). Existing explicit `OLLAMA_MODEL` settings override this; no automatic fallback loads a second model. Qwen2.5 3B and 1.5B remain selectable. The current CPU defaults are four threads, 4096 context tokens, zero GPU layers, one inference slot, 300 seconds total generation timeout, and 30-minute keep-alive. Existing environment overrides are respected.
 
@@ -135,7 +147,7 @@ These are deterministic game/routing and prompt changes, not a guarantee of humo
 
 ### Research and intelligence
 - Ollama buffered research uses the [structured output API](https://docs.ollama.com/capabilities/structured-outputs) with a small JSON schema, 1–3 independently supported claims and numeric source IDs. Python validates the shape and citations and renders source markers and URLs. No raw JSON should be displayed. Unsupported numbers, URLs, wrong IDs and obvious contradictions still fail validation. Invalid or unavailable structured generation falls back to relevant quoted passages; older plain output still passes the strict existing validator. One research inference call (220 token budget including JSON syntax), no second model/embedding. Grounding is heuristic, not semantic verification, and can reject valid claims or accept incorrect ones.
-- Research prioritises complementary sources; an alternate-query retry is available when fewer than two sources are useful, only within the prior rate and retry limits. A bounded in-process LRU caches **public non-current** query evidence for five minutes (64 entries, hashed exact query keys, no conversations/profile data, no disk persistence); current and first-person questions skip cache. Manual research still has the existing privacy warning. Search and model responses are not guaranteed.
+- Research prioritises complementary sources; an alternate-query retry was available when fewer than two sources were useful (4.3.1 restricts this to no usable sources), only within the prior rate and retry limits. A bounded in-process LRU caches **public non-current** query evidence for five minutes (64 entries, hashed exact query keys, no conversations/profile data, no disk persistence); current and first-person questions skip cache. Manual research still has the existing privacy warning. Search and model responses are not guaranteed.
 - Conversational greetings are routed locally; factual/math follow-ups avoid trusting earlier assistant answers. Correction messages encourage reconsideration rather than repeating old claims. Local utilities/calculator do not send external requests.
 - Natural British personality, optional preferred name, running joke, conversation modes (auto, technical, supportive, banter, concise), tone adjustments for celebration/frustration and existing serious-context override. Dave remains an AI, not a human, and must not claim personal emotions or experiences. Real friendships are not simulated as obligations. Private histories remain isolated by channel and user even in a multi-member channel. No voice/images.
 - UK time and a coarse elapsed conversation-gap cue use local clock and timezone data. No additional model call for companion context; existing streaming, continuation, repetition handling and bounded contexts remain.
@@ -254,7 +266,7 @@ Research is **off by default**. To enable it, edit the **ComplaintBot** app envi
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
-| RESEARCH_MODE | off | off = local only; manual = /research only; auto = eligible factual chat plus /research |
+| RESEARCH_MODE | off | off = local only; manual = /research only; auto = eligible factual chat plus /research (stable educational questions stay local in 4.3.1) |
 | RESEARCH_WIKIPEDIA | true | Enable English Wikipedia retrieval (no key) |
 | BRAVE_SEARCH_API_KEY | empty | Optional Brave Search API key; enables general web snippets |
 | RESEARCH_TIMEOUT_SECONDS | 8 | Per-provider request deadline |
