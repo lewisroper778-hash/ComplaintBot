@@ -6,20 +6,20 @@ from personality import banter_decision, self_roast_requested
 
 # Full matches are intentional: "hello, can you explain ..." is normal AI chat.
 _GREETING = re.compile(
-    r"(?:hi|hiya|hey|hello|alright|all right|morning|good morning|evening|good evening)"
+    r"(?:hi|hiya|hey|hello|alright|alrite|all right|morning|good morning|evening|good evening)"
     r"(?:[ ,]+(?:dave|mate|pal|(?:you |ya )?(?:(?:absolute|dodgy|fucking|bloody) )?"
-    r"(?:bastard|toaster|melon|muppet|git|wanker|cunt|dickhead|sod))){0,3}")
-_HOW = re.compile(r"(?:how are you|how(?:'s| is) it going|you alright|ya alright|what(?:'s| is) up)"
+    r"(?:bastard|toaster|melon|mupp?et|git|wanker|cunt|dickhead|sod|twat|bellend|plonker))){0,3}")
+_HOW = re.compile(r"(?:how (?:are|r) (?:you|u|ya)|how(?:'s| is) it going|(?:you|ya|u) (?:alright|alrite)|what(?:'s| is) up|whats up|wot(?:'s|s) up)"
                   r"(?:[ ,]+(?:dave|mate|pal|today)){0,2}")
-_DOING = re.compile(r"(?:what are you doing|what have you been up to|what are you up to|are you bored)"
+_DOING = re.compile(r"(?:(?:what|wot) (?:are |r )?(?:you|u|ya) doing|what have you been up to|what are you up to|are you bored)"
                     r"(?:[ ,]+(?:dave|mate)){0,2}")
-_INSULT = re.compile(r"(?:you(?:'re| are)?|ya) (?:an? |such an? )?(?:(?:absolute|dodgy|fucking|bloody|useless) ){0,2}"
-                     r"(?:toaster|melon|muppet|wanker|cunt|dickhead|git|idiot|bastard|sod)"
-                     r"|you(?:'re| are) (?:about )?as useful as a chocolate teapot")
+_INSULT = re.compile(r"(?:you(?:'re| are)?|youre|your|ur|u(?: r)?|ya) (?:an? |such an? )?(?:(?:absolute|dodgy|fucking|bloody|useless|daft|proper|right|massive) ){0,2}"
+                     r"(?:toaster|melon|mupp?et|wanker|cunt|dickhead|git|idiot|bastard|sod|twat|bellend|plonker)"
+                     r"|(?:you(?:'re| are)|youre|your|ur|u r) (?:about )?as useful as a chocolate teapot")
 _LOSS = re.compile(r"(?:i(?:'ve| have)?|we(?:'ve| have)?) (?:just )?lost "
                    r"(?:\d{1,3}|one|two|three|four|five|six|seven|eight|nine|ten|another|so many) "
                    r"(?:games?|matches)(?: of fortnite| in fortnite)?(?: in a row| again)?"
-                   r"|(?:i|we) lost again(?: in fortnite)?|(?:i|we) (?:came|finished|placed) (?:second|2nd)(?: in fortnite)?(?: again)?")
+                   r"|(?:i|we) lost (?:fortnite )?again(?: in fortnite)?|(?:i|we) (?:came|finished|placed) (?:second|2nd)(?: in fortnite)?(?: again)?")
 _WIN = re.compile(r"(?:i|we)(?:'ve| have)? (?:just |finally )?won (?:a (?:game|match)(?: of fortnite)?|in fortnite)"
                   r"|(?:i|we) (?:finally |just )?got (?:a |the )?victory royale")
 _BYE = re.compile(r"(?:good ?night|night|night night|see you later|bye|i(?:'m| am) (?:off to bed|going to bed))"
@@ -103,7 +103,12 @@ BANK = {
          "The fucking kettle's going to hear about this.",
          "Bloody hell, that's an upgrade. Usually I'm a glorified spreadsheet.",
          "Fair. This is a remarkably elaborate pile of digital bollocks.",
-         "A chocolate teapot? That's fucking luxury compared with my career prospects."),
+         "A chocolate teapot? That's fucking luxury compared with my career prospects.",
+         "Fair enough. I'm basically a fucking autocorrect with a superiority complex.",
+         "Oi, I'll have you know this is artisan-grade bollocks.",
+         "Fucking hell, even my imaginary PR team has given up.",
+         "Well, that's gone straight in the imaginary performance review. Bollocks.",
+         "All this processing power and I'm still a fucking kitchen appliance."),
     ),
     "loss": (
         ("The victory screen appears to be on annual leave.", "Another magnificent campaign for absolutely nothing.",
@@ -117,7 +122,10 @@ BANK = {
          "Absolute bollocks. The victory screen's apparently a paid actor.",
          "Fucking hell, that's a whole season of a tragedy.",
          "It's a shitshow with a scoreboard and an unfortunate loading screen.",
-         "At this point the fucking victory screen is an urban legend."),
+         "At this point the fucking victory screen is an urban legend.",
+         "Fuck's sake, even the lobby music deserves overtime.",
+         "The game's treating that squad like a fucking sightseeing tour.",
+         "At this rate the battle bus ought to issue a fucking season ticket."),
     ),
     "win": (
         ("The victory screen actually exists! Magnificent.", "Someone alert the sporting press.",
@@ -210,6 +218,23 @@ BANK = {
 }
 
 
+CONSENTED_COMEBACKS = (
+    "Bold words from someone voluntarily arguing with a spreadsheet.",
+    "That's a lot of confidence for a debate with a kitchen appliance.",
+)
+CONSENTED_COMEBACKS_MILD = (
+    "Bloody hell, you've picked a fight with a toaster. Ambitious.",
+    "The cheek of starting a row with a spreadsheet. Bloody magnificent.",
+)
+CONSENTED_COMEBACKS_STRONG = (
+    "Fuck me, arguing with a toaster and still making it competitive.",
+    "You've picked a fight with a spreadsheet. What a fucking career move.",
+    "That's a bold opening gambit in the world's shittest debate club.",
+    "For fuck's sake, the kitchen appliance has been promoted to your sworn nemesis.",
+    "Fucking hell, we've got a two-person argument and one of us isn't even a person.",
+)
+
+
 def _normalise_reply(value):
     return " ".join(value.casefold().split())
 
@@ -227,5 +252,8 @@ def instant_reply(text, profile, settings, recent_users=(), recent_replies=(), *
     tier = 2 if settings.swearing >= 80 else 1 if settings.swearing >= 50 else 0
     seen = {_normalise_reply(reply) for reply in recent_replies}
     # Exhaustion falls back to the model, never silently recycles a just-used joke.
-    available = [line for line in BANK[kind][tier] if _normalise_reply(line) not in seen]
+    pool = BANK[kind][tier]
+    if kind == "comeback" and decision.personal_roast:
+        pool = (CONSENTED_COMEBACKS, CONSENTED_COMEBACKS_MILD, CONSENTED_COMEBACKS_STRONG)[tier] + pool
+    available = [line for line in pool if _normalise_reply(line) not in seen]
     return choose(available) if available else None
