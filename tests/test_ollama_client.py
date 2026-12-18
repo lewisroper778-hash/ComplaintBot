@@ -84,7 +84,7 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertIs(payload["think"], False)
         self.assertFalse(payload["stream"])
         self.assertEqual(payload["keep_alive"], "30m")
-        self.assertEqual(payload["options"]["num_ctx"], 2048)
+        self.assertEqual(payload["options"]["num_ctx"], 4096)
         self.assertEqual(payload["options"]["num_gpu"], 0)
         self.assertEqual(payload["options"]["num_thread"], 4)
 
@@ -169,4 +169,5 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(asyncio.CancelledError):
             await task
         self.assertEqual(await client.chat(Session(Response()), MESSAGES), "Hello")
+
 
