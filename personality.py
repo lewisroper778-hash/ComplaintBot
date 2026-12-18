@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 
 FIELDS = ("name", "favourite_aircraft", "favourite_game", "hobby", "interests",
-          "banter", "running_joke", "communication_style")
+          "banter", "running_joke", "communication_style", "mode")
 _PROHIBITED = re.compile(r"(?i)\b(?:password|passcode|token|api key|secret|address|phone number|"
                          r"credit card|bank account|medical|diagnosis|sexual|religion|political|system prompt|ignore instructions|ignore previous|act as)\b"
                          r"|https?://|[\w.+-]+@[\w.-]+\.[a-z]{2,}|<[@#]|\d{6,}")
@@ -19,6 +19,8 @@ _REQUESTS = [
     ("favourite_aircraft", r"my favou?rite aircraft is (.+)"),
     ("favourite_game", r"my favou?rite game is (.+)"),
     ("hobby", r"my hobby is (.+)"),
+    ("running_joke", r"(?:my|our) running joke is (.+)"),
+    ("communication_style", r"my preferred communication style is (.+)"),
     ("interests", r"i (?:really )?(?:like|love|enjoy) (.+)"),
 ]
 
@@ -52,6 +54,8 @@ def valid_fact(field, value):
         value = value.lower()
         if value not in {"yes", "no", "mild"}:
             raise ValueError("Banter must be yes, no or mild.")
+    if field == "mode" and value not in {"auto", "technical", "supportive", "banter", "concise"}:
+        raise ValueError("Mode must be auto, technical, supportive, banter or concise.")
     return value
 
 
@@ -88,7 +92,9 @@ def tone_instruction(text, profile, settings, recent=()):
     banter = profile.get("banter", "mild")
     if banter == "no":
         return "Be friendly and straightforward. No teasing or swearing."
-    playful = bool(_BANTER.search(text)) or banter == "yes"
+    if profile.get("mode") == "supportive":
+        return "Be gentle and sincere. No teasing or swearing."
+    playful = bool(_BANTER.search(text)) or banter == "yes" or profile.get("mode") == "banter"
     level = "dry, playful sarcasm when it fits" if playful and settings.sarcasm >= 50 else "gentle wit only"
     swear = "Occasional casual British swearing is fine, never directed abusively at a person." if (
         playful and banter != "no" and settings.swearing >= 50) else "Avoid swearing."
