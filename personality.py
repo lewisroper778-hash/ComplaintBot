@@ -58,6 +58,7 @@ def valid_fact(field, value):
 def extract_fact(text):
     # Only direct first-person declarations, not guesses or third-party facts.
     text = re.sub(r"^dave[,!: ]+\s*", "", text.strip(), flags=re.I)
+    text = re.sub(r"^(?:actually[, ]+|correction[:, ]+)", "", text, flags=re.I)
     text = re.sub(r"^remember (?:that )?", "", text, flags=re.I).rstrip(".!")
     if "?" in text or _SERIOUS.search(text) or len(text) > 160:
         return None
@@ -66,7 +67,7 @@ def extract_fact(text):
         if match:
             val = match[1]
             # Do not learn compound instructions or ambiguous quoted statements.
-            if re.search(r'[\n;"\x60]|\b(?:and then|but|because|ignore|pretend|if|not)\b', val, re.I):
+            if re.search(r'[\n;"\x60]|\b(?:and then|but|because|ignore|pretend|if|not|used to|no longer|anymore)\b', val, re.I):
                 return None
             try:
                 return field, valid_fact(field, val)
