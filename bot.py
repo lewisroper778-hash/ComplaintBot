@@ -8,6 +8,9 @@ from collections import defaultdict
 from calculator import CalculationError, calculate, chat_calculation, format_result
 from chat_policy import SYSTEM_PROMPT, chat_policy
 from memory import ConversationMemory
+from reply_format import format_reply
+from research import (ResearchClient, ResearchSettings, auto_research, clean_query,
+                      research_response, UNAVAILABLE)
 from ollama_client import InferenceError, InferenceSettings, OllamaClient
 
 import aiohttp
@@ -39,6 +42,7 @@ OLLAMA_URL = os.getenv(
 
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "qwen2.5:1.5b")
 INFERENCE_SETTINGS = InferenceSettings.from_env()
+RESEARCH_SETTINGS = ResearchSettings.from_env()
 
 GUILD_ID = int(os.getenv("GUILD_ID", "0") or 0)
 
@@ -84,6 +88,7 @@ class DodgyDaveBot(commands.Bot):
 
         self.session = None
         self.ai = None
+        self.research = ResearchClient(RESEARCH_SETTINGS)
         self.cooldowns = {}
 
         # Conversations persist on disk, isolated by channel and user.
@@ -101,7 +106,7 @@ class DodgyDaveBot(commands.Bot):
             timeout=aiohttp.ClientTimeout(total=INFERENCE_SETTINGS.timeout)
         )
         self.ai = OllamaClient(OLLAMA_URL, OLLAMA_MODEL, INFERENCE_SETTINGS)
-        log.info("Dave 2.3: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
+        log.info("Dave 2.4: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
                  OLLAMA_MODEL, INFERENCE_SETTINGS.context, INFERENCE_SETTINGS.concurrency,
                  INFERENCE_SETTINGS.timeout, INFERENCE_SETTINGS.gpu_layers, INFERENCE_SETTINGS.threads,
                  INFERENCE_SETTINGS.keep_alive)
@@ -170,30 +175,33 @@ class DodgyDaveBot(commands.Bot):
                 reply = chat_calculation(content)
                 if reply is None:
                     policy = chat_policy(content)
-                    history = []
-                    if policy.use_history:
-                        history = await asyncio.to_thread(
-                            self.memory.relevant, user_key, content, HISTORY_MESSAGES - 1
-                        )
-                    messages = [
-                        {"role": "system", "content": SYSTEM_PROMPT},
-                        *history,
-                        {"role": "user", "content": (
-                            f"Discord display name (data): {json.dumps(message.author.display_name[:80])}\n"
-                            f"Message: {content}"
-                        )}
-                    ]
-                    # Keep untrusted display names in the user message, not system instructions.
-                    log.info("Chat route=%s history_pairs=%d", policy.intent, len(history) // 2)
-                    async with message.channel.typing():
-                        reply = await ask_ollama(
-                            messages, temperature=policy.temperature,
-                            num_predict=policy.num_predict
-                        )
+                    if auto_research(RESEARCH_SETTINGS, content, policy):
+                        async with message.channel.typing():
+                            reply = await research_answer(content)
+                    else:
+                        history = []
+                        if policy.use_history:
+                            history = await asyncio.to_thread(
+                                self.memory.relevant, user_key, content, HISTORY_MESSAGES - 1
+                            )
+                        messages = [
+                            {"role": "system", "content": SYSTEM_PROMPT},
+                            *history,
+                            {"role": "user", "content": (
+                                f"Discord display name (data): {json.dumps(message.author.display_name[:80])}\n"
+                                f"Message: {content}"
+                            )}
+                        ]
+                        log.info("Chat route=%s history_pairs=%d", policy.intent, len(history) // 2)
+                        async with message.channel.typing():
+                            reply = await ask_ollama(
+                                messages, temperature=policy.temperature,
+                                num_predict=policy.num_predict
+                            )
+                        reply = format_reply(reply, MAX_OUTPUT_CHARS)
                 else:
                     log.info("Chat route=calculator (no inference)")
-
-                reply = reply[:MAX_OUTPUT_CHARS]
+                    reply = format_reply(reply, MAX_OUTPUT_CHARS)
 
                 await message.reply(
                     reply,
@@ -224,9 +232,10 @@ class DodgyDaveBot(commands.Bot):
             else:
                 # Only save a complete exchange after delivery succeeds.
                 try:
-                    await asyncio.to_thread(
-                        self.memory.append, user_key, content, reply
-                    )
+                    if reply != UNAVAILABLE:
+                        await asyncio.to_thread(
+                            self.memory.append, user_key, content, reply
+                        )
                 except Exception:
                     log.exception("Failed to save conversation memory")
 
@@ -258,6 +267,34 @@ async def ask_ollama(
     except aiohttp.ClientError:
         # Avoid exposing raw server responses, request content or URLs.
         raise InferenceError("connection") from None
+
+
+async def research_answer(question):
+    if bot.session is None:
+        return UNAVAILABLE
+    return await research_response(bot.research, bot.session, question, ask_ollama,
+                                   INFERENCE_SETTINGS.context, MAX_OUTPUT_CHARS)
+
+
+@bot.tree.command(name="research", description="Research a public question using enabled external sources.")
+@app_commands.describe(question="Public question only; text is sent to enabled external search providers")
+async def research_command(interaction: discord.Interaction, question: str):
+    if RESEARCH_SETTINGS.mode == "off":
+        await interaction.response.send_message("Research is disabled. Ask an admin to enable it.", ephemeral=True)
+        return
+    if COMPLAINT_CHANNEL_ID and interaction.channel_id != COMPLAINT_CHANNEL_ID:
+        await interaction.response.send_message("Use research in the configured bot channel.", ephemeral=True)
+        return
+    if clean_query(question) is None:
+        await interaction.response.send_message("Use a short public question without private details or links.", ephemeral=True)
+        return
+    await interaction.response.defer(thinking=True)
+    try:
+        answer = await research_answer(question)
+    except Exception:
+        log.warning("Research request failed")
+        answer = UNAVAILABLE
+    await interaction.followup.send(answer, allowed_mentions=discord.AllowedMentions.none())
 
 
 # --------------------------------------------------
@@ -339,7 +376,7 @@ async def complaint(
         )
 
         await interaction.followup.send(
-            roast[:MAX_OUTPUT_CHARS],
+            format_reply(roast, MAX_OUTPUT_CHARS),
             allowed_mentions=discord.AllowedMentions.none()
         )
 
@@ -434,14 +471,16 @@ async def calculate_command(interaction: discord.Interaction, expression: str):
 async def botstatus(interaction: discord.Interaction):
 
     await interaction.response.send_message(
-        f"Dodgy Dave 2.3 is online. "
+        f"Dodgy Dave 2.4 is online. "
         f"AI endpoint: `{OLLAMA_URL}` | "
         f"Model: `{OLLAMA_MODEL}` | "
         f"Context: {INFERENCE_SETTINGS.context} tokens | "
         f"Timeout: {INFERENCE_SETTINGS.timeout}s | "
         f"Parallel: {INFERENCE_SETTINGS.concurrency} | "
         f"CPU threads: {INFERENCE_SETTINGS.threads} | "
-        f"Keep-alive: {INFERENCE_SETTINGS.keep_alive}",
+        f"Keep-alive: {INFERENCE_SETTINGS.keep_alive} | "
+        f"Research: {RESEARCH_SETTINGS.mode} | Wikipedia: {RESEARCH_SETTINGS.wikipedia} | "
+        f"Web search: {bool(RESEARCH_SETTINGS.brave_key)}",
         ephemeral=True
     )
 
@@ -465,4 +504,5 @@ if __name__ == "__main__":
         )
 
     bot.run(DISCORD_TOKEN)
+
 
