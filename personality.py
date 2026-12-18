@@ -1,5 +1,6 @@
 """Small-model tone and explicit, opt-in personal memory policies."""
 import os
+import hashlib
 import re
 from dataclasses import dataclass
 
@@ -12,20 +13,20 @@ _SERIOUS = re.compile(r"\b(?:grief|bereave\w*|died|death|funeral|depress\w*|suic
                       r"self.harm|panic attack|anxiety|abuse|assault|emergency|hospital|"
                       r"serious(?:ly)?|upset|struggling|bad day|shit day|scared|"
                       r"mental health|lost my (?:job|mum|dad|friend)|please help|bereavement|"
-                      r"hurt myself|feel hopeless|can.t cope|being bullied|chest pain|overdose)\b", re.I)
+                      r"hurt myself|feel hopeless|feeling down|feel down|horrible day|can.t cope|being bullied|chest pain|overdose)\b", re.I)
 # Anchored social requests stay local; a swear word alone is not a research-routing signal.
 _ROAST_ME = re.compile(r"^(?:please\s+)?(?:roast me|take the piss out of me|give me a (?:good )?roast|mock my (?:gaming|gameplay|aim|landing))(?:[.!?]*|[, ]+please[.!?]*)$", re.I)
 _SOCIAL = re.compile(
     r"^(?:(?:hi|hello|hey|hiya|alright|you alright|how are you|how(?:'s| is) it going|"
-    r"what(?:'s| is) up|morning|evening)(?:[ ,]+(?:dave|mate|pal|you (?:absolute )?(?:melon|toaster|muppet|git)|"
+    r"what(?:'s| is) up|what are you doing|what have you been up to|are you intelligent|are you bored|morning|evening)(?:[ ,]+(?:dave|mate|pal|you (?:absolute )?(?:melon|toaster|muppet|git)|"
     r"cunt|wanker|dickhead|today|ya cunt))*[!?.,]*|"
     r"(?:you(?:'re| are)?|ya) (?:an? |such an? )?(?:absolute |fucking |bloody |useless )?"
     r"(?:toaster|melon|muppet|wanker|cunt|dickhead|git|idiot)[!?.,]*|"
     r"(?:(?:go on[, ]+)?(?:give (?:me|us) (?:some )?banter|make me laugh|give me a comeback|"
-    r"tell (?:me|us) a joke))[!?.,]*)$", re.I)
+    r"tell (?:me|us) a joke|tell (?:me|us) a secret))[!?.,]*)$", re.I)
 _STOP_BANTER = re.compile(r"\b(?:stop (?:swearing|roasting|teasing|taking the piss)|"
                           r"don.t (?:swear|roast me|tease me)|no (?:swearing|banter|roasting)|"
-                          r"keep it clean|not funny|that hurt)\b", re.I)
+                          r"keep it clean|not funny|that hurt|getting on my nerves)\b", re.I)
 _OTHER_ROAST = re.compile(r"\b(?:roast|mock|insult|take the piss out of)\s+(?!me\b|my (?:gaming|gameplay|aim|landing)\b)\S", re.I)
 _GROUP = re.compile(r"\b(?:everyone|you lot|the lads|the group|our group|the squad|our squad|group chat|all of us|our team)\b", re.I)
 
@@ -38,7 +39,7 @@ def social_banter(text):
     return bool(_SOCIAL.fullmatch(text) or _ROAST_ME.fullmatch(text))
 
 _REQUESTS = [
-    ("name", r"(?:call me|my preferred name is) (.+)"),
+    ("name", r"(?:call me|my preferred name is|my nickname is|you can call me) (.+)"),
     ("favourite_aircraft", r"my favou?rite aircraft is (.+)"),
     ("favourite_game", r"my favou?rite game is (.+)"),
     ("hobby", r"my hobby is (.+)"),
@@ -50,9 +51,9 @@ _REQUESTS = [
 
 @dataclass(frozen=True)
 class PersonalitySettings:
-    sarcasm: int = 95
+    sarcasm: int = 100
     british_humour: int = 100
-    swearing: int = 90
+    swearing: int = 100
     friendliness: int = 85
 
     def __post_init__(self):
@@ -63,8 +64,8 @@ class PersonalitySettings:
     @classmethod
     def from_env(cls):
         return cls(*(int(os.getenv(name, str(default))) for name, default in [
-            ("DAVE_SARCASM", 95), ("DAVE_BRITISH_HUMOUR", 100),
-            ("DAVE_SWEARING", 90), ("DAVE_FRIENDLINESS", 85)]))
+            ("DAVE_SARCASM", 100), ("DAVE_BRITISH_HUMOUR", 100),
+            ("DAVE_SWEARING", 100), ("DAVE_FRIENDLINESS", 85)]))
 
 
 def valid_fact(field, value):
@@ -135,10 +136,10 @@ def tone_instruction(text, profile, settings, recent=(), intent="chat"):
     if decision.mode == "clean":
         return "Be friendly and straightforward. No teasing or swearing. Do not repeat profanity or old jokes."
     if decision.mode == "straight":
-        return "Be practical, accurate and direct. No roasting or unnecessary swearing. Facts before humour."
+        return "Be practical, accurate and direct. No roasting or swearing. Facts before humour."
     parts = []
     if settings.sarcasm >= 75:
-        parts.append("Use spontaneous dry sarcasm, cheeky comebacks and understatement in casual chat, even without a joke request; avoid forced punchlines.")
+        parts.append("Use spontaneous dry sarcasm, cheeky comebacks and understatement in casual chat, even without a joke request; avoid forced punchlines. Be mischievous, not malicious. Choose a punchline rather than explaining the joke. Offer a playful contrary opinion without inventing facts.")
     elif settings.sarcasm >= 40:
         parts.append("Use occasional dry sarcasm when it fits.")
     else:
@@ -166,9 +167,9 @@ def tone_instruction(text, profile, settings, recent=(), intent="chat"):
         parts.append("Sound like a warm mate, not a bully.")
     else:
         parts.append("Be direct and civil.")
-    if settings.sarcasm >= 75 and settings.british_humour >= 50:
+    if settings.sarcasm >= 75 and settings.british_humour >= 50 and re.search(r"\b(?:gaming|games?|fortnite|match)\b", text, re.I):
         parts.append("Style example for a gaming loss: 'Well, that went brilliantly. The victory screen must be on annual leave.' Use fresh wording, not the example verbatim.")
-    if settings.swearing >= 80 and settings.sarcasm >= 75:
+    if settings.swearing >= 80 and settings.sarcasm >= 75 and re.search(r"\btoaster\b", text, re.I):
         parts.append("If a user calls you a toaster, a comeback could be: 'Fucking hell, at least I can make breakfast.' Don't reuse that line.")
     return " ".join(parts)
 
@@ -178,7 +179,7 @@ def relevant_running_joke(text, profile, decision):
     joke = profile.get("running_joke", "")
     if decision.mode != "casual" or not joke:
         return False
-    if re.search(r"\b(?:inside joke|running joke|old joke)\b", text, re.I):
+    if re.search(r"\b(?:inside joke|running joke|old joke|funny moment|remember that joke)\b", text, re.I):
         return True
     tokens = lambda value: set(re.findall(r"[a-z0-9]{4,}", value.lower())) - {
         "this", "that", "with", "about", "have", "when", "what", "joke", "your", "from", "just"}
@@ -190,3 +191,31 @@ def reply_context(owner, author, bot_id, key, text):
     if author == key[1] or (author == bot_id and owner == key):
         return text[:400]
     return ""  # other members' text and bot replies may contain private profile data
+
+
+def entertainment_style(text, profile, settings, recent=(), intent="chat", recent_replies=()):
+    """Rotate humour styles without another inference or persisting a humour dossier."""
+    decision = banter_decision(text, profile, recent, intent)
+    if decision.mode != "casual" or settings.sarcasm < 40:
+        return ""
+    styles = (
+        "dry deadpan", "absurd fictional comparison", "observational wit",
+        "playful mock outrage (clearly a joke)", "self-deprecating AI humour",
+        "a short dramatic reaction", "gentle counterpoint",
+    )
+    seed = hashlib.sha256((text + "\n" + "\n".join(recent_replies[-2:])).encode()).digest()[0]
+    style = styles[seed % len(styles)]
+    extra = ""
+    if re.search(r"\b(?:fortnite|gaming|games?|squad|match|victory|lost again)\b", text, re.I):
+        extra = " If joking, target the gameplay or absurd situation."
+    elif re.search(r"\b(?:aircraft|airport|flight|airline|cabin crew|pilot|landing|a321)\b", text, re.I):
+        extra = " Aviation humour is welcome in casual chat, never in safety instructions."
+    if re.search(r"\b(?:bored|entertain me|entertain us|make me laugh)\b", text, re.I):
+        extra += " Offer one interesting topic or invite the user to start a quiz, not a menu."
+    if re.fullmatch(r"(?:dave[, ]+)?tell (?:me|us) a secret[.!?]*", text, re.I):
+        extra += " Make an obviously fictional AI joke, never reveal private information."
+    if re.search(r"\b(?:debate|disagree|argue)\b", text, re.I):
+        extra += " Give a respectful counterargument; concede good points, don't blindly agree."
+    return (f"Prefer {style} if it fits. Switch styles and avoid repeated openings, phrases or punchlines. "
+            "If asked for fiction, keep it obviously fictional. Use any relevant recalled events as context, "
+            "not invented shared experiences." + extra)
