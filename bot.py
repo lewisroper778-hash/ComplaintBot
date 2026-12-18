@@ -2,7 +2,9 @@
 import os
 import logging
 import asyncio
-from collections import defaultdict, deque
+from collections import defaultdict
+
+from memory import ConversationMemory
 
 import aiohttp
 import discord
@@ -42,7 +44,8 @@ COMPLAINT_CHANNEL_ID = int(
 COOLDOWN_SECONDS = int(os.getenv("COOLDOWN_SECONDS", "4"))
 MAX_INPUT_CHARS = int(os.getenv("MAX_INPUT_CHARS", "1200"))
 MAX_OUTPUT_CHARS = int(os.getenv("MAX_OUTPUT_CHARS", "1600"))
-HISTORY_MESSAGES = int(os.getenv("HISTORY_MESSAGES", "12"))
+HISTORY_MESSAGES = max(1, int(os.getenv("HISTORY_MESSAGES", "12")))
+MEMORY_DB_PATH = os.getenv("MEMORY_DB_PATH", "/data/memory.db")
 
 # --------------------------------------------------
 # DODGY DAVE PERSONALITY
@@ -132,15 +135,16 @@ class DodgyDaveBot(commands.Bot):
         self.session = None
         self.cooldowns = {}
 
-        # Each user has an independent conversation.
-        self.history = defaultdict(
-            lambda: deque(maxlen=HISTORY_MESSAGES)
-        )
+        # Conversations persist on disk, isolated by channel and user.
+        self.memory = ConversationMemory(MEMORY_DB_PATH)
 
         # Prevent overlapping AI requests for the same user.
         self.user_locks = defaultdict(asyncio.Lock)
 
     async def setup_hook(self):
+
+        await asyncio.to_thread(self.memory.initialize)
+        log.info("Conversation memory initialized at %s", MEMORY_DB_PATH)
 
         self.session = aiohttp.ClientSession(
             timeout=aiohttp.ClientTimeout(total=90)
@@ -203,8 +207,6 @@ class DodgyDaveBot(commands.Bot):
 
         content = content[:MAX_INPUT_CHARS]
 
-        history = self.history[user_key]
-
         display_name = message.author.display_name
 
         log.info(
@@ -215,24 +217,20 @@ class DodgyDaveBot(commands.Bot):
 
         async with self.user_locks[user_key]:
 
-            # Add the actual message separately from the speaker name.
-            history.append({
-                "role": "user",
-                "content": content
-            })
-
-            # Build a fresh request with a speaker reminder.
-            messages = [
-                {
-                    "role": "system",
-                    "content": SYSTEM_PROMPT
-                    + f"\nThe current speaker is {display_name}."
-                }
-            ]
-
-            messages.extend(list(history))
-
             try:
+
+                history = await asyncio.to_thread(
+                    self.memory.recent, user_key, HISTORY_MESSAGES - 1
+                )
+                messages = [
+                    {
+                        "role": "system",
+                        "content": SYSTEM_PROMPT
+                        + f"\nThe current speaker is {display_name}."
+                    },
+                    *history,
+                    {"role": "user", "content": content}
+                ]
 
                 async with message.channel.typing():
 
@@ -250,11 +248,6 @@ class DodgyDaveBot(commands.Bot):
 
                 reply = reply[:MAX_OUTPUT_CHARS]
 
-                history.append({
-                    "role": "assistant",
-                    "content": reply
-                })
-
                 await message.reply(
                     reply,
                     mention_author=False,
@@ -267,16 +260,20 @@ class DodgyDaveBot(commands.Bot):
                     "Dodgy Dave failed to answer"
                 )
 
-                # Remove the unanswered message so history stays clean.
-                if history and history[-1]["role"] == "user":
-                    history.pop()
-
                 await message.reply(
                     "I've temporarily misplaced my brain. "
                     "Give me a moment and try again.",
                     mention_author=False,
                     allowed_mentions=discord.AllowedMentions.none()
                 )
+            else:
+                # Only save a complete exchange after delivery succeeds.
+                try:
+                    await asyncio.to_thread(
+                        self.memory.append, user_key, content, reply
+                    )
+                except Exception:
+                    log.exception("Failed to save conversation memory")
 
         await self.process_commands(message)
 
@@ -425,6 +422,52 @@ async def complaint(
             "My roast department can't reach the AI right now. Typical.",
             allowed_mentions=discord.AllowedMentions.none()
         )
+
+
+# --------------------------------------------------
+# MEMORY COMMANDS
+# --------------------------------------------------
+
+@bot.tree.command(name="memory", description="Check your saved chat history in this channel.")
+async def memory_status(interaction: discord.Interaction):
+    key = (interaction.channel_id, interaction.user.id)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        async with bot.user_locks[key]:
+            count = await asyncio.to_thread(bot.memory.count, key)
+        await interaction.followup.send(
+            f"I have {count} saved conversation exchanges for you in this channel. "
+            "Use /forget to delete them. Only recent exchanges are used as AI context.",
+            ephemeral=True
+        )
+    except Exception:
+        log.exception("Failed to read memory status")
+        await interaction.followup.send("Could not check memory. Try again later.", ephemeral=True)
+
+
+@bot.tree.command(name="forget", description="Delete your saved chat history in this channel.")
+@app_commands.describe(confirm="Set to true to permanently clear your saved exchanges here")
+async def forget(interaction: discord.Interaction, confirm: bool):
+    if not confirm:
+        await interaction.response.send_message(
+            "Nothing deleted. Use /forget with confirm set to true to clear your history here.",
+            ephemeral=True
+        )
+        return
+    key = (interaction.channel_id, interaction.user.id)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        # The same lock as chat prevents an in-flight reply from restoring deleted history.
+        async with bot.user_locks[key]:
+            count = await asyncio.to_thread(bot.memory.forget, key)
+        await interaction.followup.send(
+            f"Deleted {count} saved exchanges for you in this channel. "
+            "This does not delete Discord messages or NAS backups.",
+            ephemeral=True
+        )
+    except Exception:
+        log.exception("Failed to delete conversation history")
+        await interaction.followup.send("Could not delete memory. Try again later.", ephemeral=True)
 
 
 # --------------------------------------------------
