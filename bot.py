@@ -9,12 +9,13 @@ import re
 from contextlib import suppress
 from collections import defaultdict, OrderedDict
 
+from entertainment import ConversationGames
 from companion import utility, local_now, companion_instruction, natural_reminder, natural_episode
 from calculator import CalculationError, calculate_request, chat_calculation
 from chat_policy import SYSTEM_PROMPT, chat_policy, correction, followup
 from memory import ConversationMemory
 from reply_format import format_reply, discord_chunks
-from personality import PersonalitySettings, extract_fact, tone_instruction, serious_context, reply_context, FIELDS, banter_decision, relevant_running_joke
+from personality import PersonalitySettings, extract_fact, tone_instruction, serious_context, reply_context, FIELDS, banter_decision, relevant_running_joke, entertainment_style
 from research import (ResearchClient, ResearchSettings, auto_research, clean_query,
                       research_response, UNAVAILABLE)
 from ollama_client import InferenceError, InferenceSettings, OllamaClient
@@ -101,6 +102,7 @@ class DodgyDaveBot(commands.Bot):
         self.session = None
         self.ai = None
         self.research = ResearchClient(RESEARCH_SETTINGS)
+        self.games = ConversationGames()
         self.cooldowns = {}
         self.reply_owners = OrderedDict()
         self.started_at = time.monotonic()
@@ -290,18 +292,30 @@ class DodgyDaveBot(commands.Bot):
                     reference = self.own_reply_context(message, user_key)
                     recent = await asyncio.to_thread(self.memory.recent, user_key, 4)
                     prior_user = [m["content"] for m in recent if m["role"] == "user"]
-                    if (auto_research(RESEARCH_SETTINGS, content, policy) and not reference
+                    enabled = await asyncio.to_thread(self.memory.profile_enabled, user_key)
+                    profile = await asyncio.to_thread(self.memory.facts, user_key) if enabled else {}
+                    fact = extract_fact(content)
+                    # Explicit nickname requests use the existing opt-in preferred-name field.
+                    if fact and fact[0] == "name" and not serious_context(content, prior_user):
+                        if enabled:
+                            saved = await asyncio.to_thread(self.memory.remember, user_key, *fact)
+                            reply = "Got it — I'll use that name when it fits." if saved else "Enable /profile first to save a nickname."
+                        else:
+                            reply = "Enable /profile first to save that nickname as a preference. Regular chat history still works as usual."
+                    if reply is None:
+                        reply = self.games.respond(user_key, content, profile, PERSONALITY, prior_user,
+                                                   [m["content"] for m in recent if m["role"] == "assistant"])
+                    if reply is not None:
+                        log.info("Chat route=local_entertainment_or_profile")
+                    elif (auto_research(RESEARCH_SETTINGS, content, policy) and not reference
                             and not serious_context(content, prior_user)):
                         async with message.channel.typing():
                             reply = await research_answer(content)
                         delivery_limit = 1900  # keep validated source URLs intact
                     else:
-                        enabled = await asyncio.to_thread(self.memory.profile_enabled, user_key)
-                        if enabled:
-                            fact = extract_fact(content)
-                            if fact:
-                                await asyncio.to_thread(self.memory.remember, user_key, *fact)
-                        profile = await asyncio.to_thread(self.memory.facts, user_key) if enabled else {}
+                        if enabled and fact and not serious_context(content, prior_user):
+                            await asyncio.to_thread(self.memory.remember, user_key, *fact)
+                            profile = await asyncio.to_thread(self.memory.facts, user_key)
                         factual = (policy.intent in {"factual", "math"} or correction(content) or
                                    bool(followup(content) and prior_user and chat_policy(prior_user[-1]).intent in {"factual", "math"}))
                         tone_intent = "factual" if factual else policy.intent
@@ -319,6 +333,10 @@ class DodgyDaveBot(commands.Bot):
                         last_seen = await asyncio.to_thread(self.memory.last_seen, user_key)
                         gap = max(0, int(time.time()) - int(last_seen)) if last_seen else None
                         style = companion_instruction(content, profile, prior_user, gap, tone_intent)
+                        variation = entertainment_style(content, profile, PERSONALITY, prior_user, tone_intent,
+                                                        [m["content"][:240] for m in recent if m["role"] == "assistant"])
+                        if variation:
+                            style += " " + variation
                         if re.fullmatch(r"(?:hi|hello|hey|hiya|how are you)[!.?]*", content, re.I) and profile.get("name"):
                             style += " Use the preferred name only if natural; no repeated greeting."
                         if correction(content):
@@ -611,6 +629,7 @@ async def forget(interaction: discord.Interaction, confirm: bool):
         # The same lock as chat prevents an in-flight reply from restoring deleted history.
         async with bot.user_locks[key]:
             count = await asyncio.to_thread(bot.memory.forget, key)
+            bot.games.clear(key)
         await interaction.followup.send(
             f"Deleted {count} saved exchanges, your profile, events and reminders in this channel. "
             "This does not delete Discord messages or NAS backups.",
@@ -632,6 +651,8 @@ async def profile_command(interaction: discord.Interaction, enabled: bool):
     await interaction.response.defer(ephemeral=True, thinking=True)
     async with bot.user_locks[key]:
         await asyncio.to_thread(bot.memory.set_profile, key, enabled)
+        if not enabled:
+            bot.games.clear(key)
     await interaction.followup.send(
         "Personal memory enabled here. Use /remember or tell me a simple preference. "
         "Relevant facts may appear in my public replies. Use /memories and /episodes to inspect, /profile false to disable. /episode saves an important event."
