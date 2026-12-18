@@ -71,6 +71,19 @@ Global slash-command registration can take a little while. Setting `GUILD_ID` ma
 
 Run `python -m unittest discover -s tests -v` from the project directory. Tests cover consent-based profiles, scoped memory isolation, retrieval and deletion, tone and reply context, streaming/continuation and message splitting, arithmetic safety and regression cases, request routing, mocked research providers and grounded-answer fallback, response limits, and mocked Ollama responses (including timings and resource limits). They use temporary databases and do not require a Discord token or a live Ollama instance.
 
+## Dodgy Dave 4.1 — Unfiltered British Banter Edition
+
+This is a personality/routing update, not a new model. Preserve the existing Qwen2.5 3B CPU settings, Discord credentials, `/data` mount, database and research/reminder configuration. No migration, extra model calls or runtime dependencies.
+
+- Ordinary conversation now actively invites dry British humour and occasional natural profanity even without a banter keyword. Short greetings, explicit self-roast requests and insults aimed at Dave stay local; actual factual questions still use the existing research routing.
+- Dave can make self-deprecating comebacks, joke about gaming mishaps and joke with the group about shared situations. He does not have permission to roast other people. Individual roasting requires that speaker's explicit request or an opted-in profile preference. Inside jokes use only relevant, opted-in memories scoped to the speaker and channel.
+- Serious/distress context (including recent same-user turns), supportive mode, opt-out and direct requests to stop banter override the playful tone. Technical/factual/math responses prioritise accuracy. The `/complaint` command also respects these overrides.
+- Default levels are 95 sarcasm, 100 British humour, 90 swearing and 85 friendliness; explicit existing environment values still take precedence. Lower swearing to 0 for clean language. The old 65 setting now permits occasional natural swearing in casual chats.
+- Use `/profile enabled:true` then `/remember field:banter value:yes` to welcome playful personal roasting, or `value:no` to opt out. `value:mild` allows situational jokes but no automatic personal roasting. A direct stop request applies to the current reply; use the saved setting for future conversations. `/mode style:supportive` or `technical` is also available. A one-off "roast me" does not save consent.
+- Try "How are you?", "You've played like a toaster" (or "You're a toaster"), "I've lost ten games in a row", "Roast me", "Stop swearing", and a serious question. Compare from two accounts in the same channel, including one with banter disabled. Check `/botstatus` for 4.1.
+
+These are deterministic routing and prompt changes, not a guarantee of humour quality, perfect distress detection, or perfect output compliance from a 3B model. Streaming is unchanged; generated replies are not independently moderated or semantically verified. No shared cross-user profiles or persistent group dossiers are created.
+
 ## Dodgy Dave 4.0 — AI Companion Edition
 
 **Upgrade in place:** preserve the existing `/data` dataset mount, `MEMORY_DB_PATH`, Discord credentials, research key, channel ID, Ollama address and CPU settings. Keep Qwen2.5 3B, 4096 context, four CPU threads, one inference slot, zero GPU layers, 30-minute keep-alive and existing timeout if configured. 4.0 adds SQLite tables without rewriting or deleting existing conversation turns/profile facts. The existing model default is unchanged; no model download. Back up the database/dataset before an upgrade as usual. The only added runtime package is `tzdata` for daylight-saving-aware zones.
@@ -163,10 +176,10 @@ Normal replies are designed to be concise and natural, with less name repetition
 
 | Environment variable | Default |
 | --- | --- |
-| DAVE_SARCASM | 80 |
-| DAVE_BRITISH_HUMOUR | 85 |
-| DAVE_SWEARING | 65 |
-| DAVE_FRIENDLINESS | 90 |
+| DAVE_SARCASM | 95 |
+| DAVE_BRITISH_HUMOUR | 100 |
+| DAVE_SWEARING | 90 |
+| DAVE_FRIENDLINESS | 85 |
 
 Values are 0–100 and select coarse prompt behaviours (not literal probabilities). The serious-context override always takes priority.
 
