@@ -2,11 +2,17 @@
 import os
 import re
 import sqlite3
+import time
+from companion import episode_text, reminder_text
 from contextlib import closing
 from pathlib import Path
 
 from chat_policy import followup
 from personality import valid_fact, FIELDS, extract_fact
+
+
+def companion_declaration(text):
+    return bool(re.match(r"^(?:dave[,!: ]+)?(?:remember (?:this )?event:|remind me in \d+ )", text.strip(), re.I))
 
 
 class ConversationMemory:
@@ -61,6 +67,101 @@ class ConversationMemory:
                 )
             """)
 
+            conn.execute("""CREATE TABLE IF NOT EXISTS companion_episodes (
+                channel_id TEXT NOT NULL, user_id TEXT NOT NULL, topic TEXT NOT NULL,
+                detail TEXT NOT NULL, updated_at INTEGER NOT NULL,
+                PRIMARY KEY(channel_id,user_id,topic))""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS companion_reminders (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, channel_id TEXT NOT NULL,
+                user_id TEXT NOT NULL, detail TEXT NOT NULL, due_at INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending')""")
+            conn.execute("CREATE INDEX IF NOT EXISTS reminder_due ON companion_reminders(status,due_at)")
+            # An interrupted DM has unknown delivery state; don't resend it blindly.
+            conn.execute("UPDATE companion_reminders SET status='failed' WHERE status='sending'")
+
+    def save_episode(self, key, topic, detail):
+        topic, detail = episode_text(topic, detail)
+        scope = tuple(map(str, key))
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not conn.execute("SELECT 1 FROM personal_profiles WHERE channel_id=? AND user_id=?", scope).fetchone():
+                return False
+            existing = conn.execute("SELECT 1 FROM companion_episodes WHERE channel_id=? AND user_id=? AND topic=?", (*scope, topic.casefold())).fetchone()
+            count = conn.execute("SELECT COUNT(*) FROM companion_episodes WHERE channel_id=? AND user_id=?", scope).fetchone()[0]
+            if count >= 50 and not existing:
+                raise ValueError("You have 50 saved events. Delete an old one first.")
+            conn.execute("""INSERT INTO companion_episodes VALUES (?,?,?,?,?)
+                ON CONFLICT(channel_id,user_id,topic) DO UPDATE SET detail=excluded.detail,updated_at=excluded.updated_at""",
+                (*scope, topic.casefold(), detail, int(time.time())))
+            return True
+
+    def episodes(self, key):
+        with closing(self._connect()) as conn:
+            return conn.execute("""SELECT e.topic,e.detail,e.updated_at FROM companion_episodes e
+                JOIN personal_profiles p USING(channel_id,user_id)
+                WHERE e.channel_id=? AND e.user_id=? ORDER BY updated_at DESC, topic LIMIT 50""",
+                tuple(map(str, key))).fetchall()
+
+    def relevant_episodes(self, key, query):
+        terms = set(re.findall(r"\w{3,}", query.casefold())) - {"what","about","remember","that","have","with","from","your","please","tell"}
+        rows = self.episodes(key)
+        ranked = sorted(rows, key=lambda r: (len(terms & set(re.findall(r"\w{3,}", (r[0]+" "+r[1]).casefold()))),r[2]), reverse=True)
+        return [{"topic": t, "detail": d} for t,d,_ in ranked
+                if terms & set(re.findall(r"\w{3,}", (t+" "+d).casefold()))][:3]
+
+    def forget_episode(self, key, topic):
+        with closing(self._connect()) as conn, conn:
+            return bool(conn.execute("DELETE FROM companion_episodes WHERE channel_id=? AND user_id=? AND topic=?",
+                (*map(str,key), topic.strip().casefold())).rowcount)
+
+    def last_seen(self, key):
+        with closing(self._connect()) as conn:
+            return conn.execute("SELECT MAX(strftime('%s',created_at)) FROM conversation_turns WHERE channel_id=? AND user_id=?",
+                                tuple(map(str,key))).fetchone()[0]
+
+    def add_reminder(self, key, detail, due_at):
+        detail = reminder_text(detail)
+        scope = tuple(map(str,key))
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if conn.execute("SELECT COUNT(*) FROM companion_reminders WHERE channel_id=? AND user_id=?",
+                            scope).fetchone()[0] >= 20:
+                raise ValueError("You have 20 reminders here. Cancel one first.")
+            return conn.execute("INSERT INTO companion_reminders(channel_id,user_id,detail,due_at) VALUES(?,?,?,?)",
+                (*scope,detail,int(due_at))).lastrowid
+
+    def reminders(self, key):
+        with closing(self._connect()) as conn:
+            return conn.execute("SELECT id,detail,due_at,status FROM companion_reminders WHERE channel_id=? AND user_id=? ORDER BY due_at",
+                                tuple(map(str,key))).fetchall()
+
+    def cancel_reminder(self, key, reminder_id):
+        with closing(self._connect()) as conn, conn:
+            return bool(conn.execute("DELETE FROM companion_reminders WHERE channel_id=? AND user_id=? AND id=? AND status!='sending'",
+                                     (*map(str,key),reminder_id)).rowcount)
+
+    def due_reminders(self, now, limit=10):
+        with closing(self._connect()) as conn:
+            return conn.execute("SELECT id,channel_id,user_id FROM companion_reminders WHERE status='pending' AND due_at<=? ORDER BY due_at LIMIT ?",
+                                (int(now),min(10,max(1,limit)))).fetchall()
+
+    def claim_reminder(self, key, reminder_id):
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row=conn.execute("SELECT detail FROM companion_reminders WHERE channel_id=? AND user_id=? AND id=? AND status='pending'",
+                             (*map(str,key),reminder_id)).fetchone()
+            if row:
+                conn.execute("UPDATE companion_reminders SET status='sending' WHERE id=?", (reminder_id,))
+            return row[0] if row else None
+
+    def finish_reminder(self, reminder_id, success):
+        with closing(self._connect()) as conn, conn:
+            if success:
+                conn.execute("DELETE FROM companion_reminders WHERE id=? AND status='sending'", (reminder_id,))
+            else:
+                conn.execute("UPDATE companion_reminders SET status='failed' WHERE id=? AND status='sending'", (reminder_id,))
+
+
     def profile_enabled(self, key):
         with closing(self._connect()) as conn:
             return conn.execute(
@@ -73,6 +174,7 @@ class ConversationMemory:
             if enabled:
                 conn.execute("INSERT OR IGNORE INTO personal_profiles VALUES (?, ?)", scope)
             else:
+                conn.execute("DELETE FROM companion_episodes WHERE channel_id=? AND user_id=?", scope)
                 conn.execute("DELETE FROM personal_facts WHERE channel_id=? AND user_id=?", scope)
                 conn.execute("DELETE FROM personal_profiles WHERE channel_id=? AND user_id=?", scope)
 
@@ -112,7 +214,7 @@ class ConversationMemory:
             return []
         exchanges = self.recent(key, 12)
         return [" ".join(m["content"].split())[:120] for m in exchanges
-                if m["role"] == "user"][-4:]
+                if m["role"] == "user" and not companion_declaration(m["content"])][-4:]
 
     def recent(self, key, max_messages):
         # Return complete exchanges in chronological order, never orphan replies.
@@ -179,7 +281,7 @@ class ConversationMemory:
         rows = self.relevant(key, query, max_messages)
         history, user_context = [], []
         for user, assistant in zip(rows[::2], rows[1::2]):
-            if profile_enabled and extract_fact(user["content"]):
+            if companion_declaration(user["content"]) or (profile_enabled and extract_fact(user["content"])):
                 continue
             if factual:
                 user_context.append(user["content"][:400])
@@ -205,6 +307,8 @@ class ConversationMemory:
     def forget(self, key):
         with closing(self._connect()) as conn, conn:
             scope = tuple(map(str, key))
+            conn.execute("DELETE FROM companion_episodes WHERE channel_id=? AND user_id=?", scope)
+            conn.execute("DELETE FROM companion_reminders WHERE channel_id=? AND user_id=?", scope)
             conn.execute("DELETE FROM personal_facts WHERE channel_id=? AND user_id=?", scope)
             conn.execute("DELETE FROM personal_profiles WHERE channel_id=? AND user_id=?", scope)
             return conn.execute("""
