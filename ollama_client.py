@@ -13,7 +13,7 @@ log = logging.getLogger(__name__)
 
 @dataclass(frozen=True)
 class InferenceSettings:
-    timeout: int = 180
+    timeout: int = 300
     context: int = 4096
     keep_alive: str = "30m"
     concurrency: int = 1
@@ -31,7 +31,7 @@ class InferenceSettings:
     @classmethod
     def from_env(cls):
         return cls(
-            timeout=int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "180")),
+            timeout=int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "300")),
             context=int(os.getenv("OLLAMA_NUM_CTX", "4096")),
             keep_alive=os.getenv("OLLAMA_KEEP_ALIVE", "30m"),
             concurrency=int(os.getenv("OLLAMA_CONCURRENCY", "1")),
@@ -118,6 +118,24 @@ def token_rate(body):
     return metric(body, "eval_count") * 1e9 / duration if duration else 0.0
 
 
+def model_family(model):
+    """Recognise exact text-model families, including untagged default aliases."""
+    return model.strip().casefold().split(":", 1)[0]
+
+
+def supports_preview(model):
+    return model_family(model) in {"llama3.2", "qwen2.5"}
+
+
+def route_temperature(model, temperature, mode, intent):
+    """Higher creativity only for Llama casual dialogue; never for factual work."""
+    if mode != "casual":
+        return min(temperature, 0.3)
+    if model_family(model) == "llama3.2" and intent in {"chat", "creative", "complaint"}:
+        return max(0.85, temperature)
+    return temperature
+
+
 class OllamaClient:
     def __init__(self, url, model, settings):
         self.url = url.rstrip("/")
@@ -128,6 +146,17 @@ class OllamaClient:
         self.last_rate = 0.0
         self.completed = 0
         self.failures = 0
+
+    def options(self, temperature, num_predict):
+        config = self.settings
+        options = {
+            "temperature": temperature, "num_predict": num_predict,
+            "repeat_penalty": 1.15, "num_ctx": config.context,
+            "num_gpu": config.gpu_layers, "num_thread": config.threads,
+        }
+        if model_family(self.model) == "llama3.2":
+            options.update(top_p=0.9, top_k=40, repeat_penalty=1.1)
+        return options
 
     async def chat(self, session, messages, temperature=0.2, num_predict=200, response_format=None):
         config = self.settings
@@ -150,14 +179,7 @@ class OllamaClient:
                 "think": False,
                 "keep_alive": config.keep_alive,
                 "messages": bounded_messages(messages, config.context, num_predict),
-                "options": {
-                    "temperature": temperature,
-                    "num_predict": num_predict,
-                    "repeat_penalty": 1.15,
-                    "num_ctx": config.context,
-                    "num_gpu": config.gpu_layers,
-                    "num_thread": config.threads,
-                },
+                "options": self.options(temperature, num_predict),
             }
             if response_format is not None:
                 payload["format"] = response_format
@@ -239,7 +261,7 @@ class OllamaClient:
         last_preview = 0.0
         reason = "stop"
         # Unknown/thinking models are buffered to avoid exposing reasoning traces.
-        preview_allowed = self.model.lower().startswith("qwen2.5:")
+        preview_allowed = supports_preview(self.model)
         try:
             try:
                 await asyncio.wait_for(self._slots.acquire(), config.queue_timeout)
@@ -274,9 +296,7 @@ class OllamaClient:
                         "model": self.model, "stream": True, "think": False,
                         "keep_alive": config.keep_alive,
                         "messages": bounded_messages(prompt, config.context, budget),
-                        "options": {"temperature": temperature, "num_predict": budget,
-                                    "repeat_penalty": 1.15, "num_ctx": config.context,
-                                    "num_gpu": config.gpu_layers, "num_thread": config.threads},
+                        "options": self.options(temperature, budget),
                     }
                     fragment = ""
                     reason = "length"
@@ -339,8 +359,9 @@ class OllamaClient:
                                 saw_done = True
                                 combined = current
                                 self.last_rate = token_rate(body)
-                                log.info("Ollama stream attempt=%d done_reason=%s output_tokens=%d generation=%.2f tok/s",
-                                         attempt + 1, reason, metric(body, "eval_count"), token_rate(body))
+                                log.info("Ollama stream model=%s attempt=%d temperature=%.2f done_reason=%s prompt_tokens=%d output_tokens=%d generation=%.2f tok/s",
+                                         self.model, attempt + 1, temperature, reason, metric(body, "prompt_eval_count"),
+                                         metric(body, "eval_count"), token_rate(body))
                                 break
                         else:
                             # Missing done frame is an interrupted stream.
