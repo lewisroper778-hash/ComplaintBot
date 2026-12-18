@@ -38,7 +38,7 @@ class ResearchSettings:
     brave_key: str = field(default="", repr=False)
     timeout: int = 8
     requests_per_minute: int = 12
-    user_agent: str = "ComplaintBot/2.4 (Discord research assistant)"
+    user_agent: str = "ComplaintBot/3.0 (Discord research assistant)"
 
     def __post_init__(self):
         if self.mode not in {"off", "manual", "auto"}:
@@ -333,3 +333,4 @@ async def research_response(client, session, question, ask, context, limit):
     except InferenceError:
         answer = None
     return grounded_reply(answer, evidence, limit)
+
