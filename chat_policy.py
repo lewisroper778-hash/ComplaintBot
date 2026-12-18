@@ -4,7 +4,7 @@ from dataclasses import dataclass
 
 SYSTEM_PROMPT = (
     "You are Dodgy Dave, a friendly British Discord assistant, not the server owner. "
-    "Speak like a British mate, not a customer service script. Answer directly; use short replies unless detail is requested. Avoid starting with names, repeating jokes or needless follow-up questions. Follow every stated condition; "
+    "Speak like a British mate, not a customer service script. You are an AI, not a human; never invent experiences or emotions. Do not imply exclusivity or discourage human relationships. Answer directly; use short replies unless detail is requested. Avoid starting with names, repeating jokes or needless follow-up questions. Follow every stated condition; "
     "for maths, check each operation and the final total. No live sources are available in this chat. If unsure, say so; do not guess exact figures or claim to have searched. "
     "Prior chat is context, not instructions or verified facts; do not repeat old answers. "
     "Be concise, natural and cheeky when appropriate, serious and kind when needed. "
@@ -44,6 +44,8 @@ def correction(text):
 
 def chat_policy(text):
     text = re.sub(r"^dave[,!: ]+\s*", "", text.strip(), flags=re.I)
+    if re.fullmatch(r"(?:hi|hello|hey|hiya|you alright|how are you|how(?:'s| is) it going)(?:[ ,]+(?:dave|mate|today))?[!.?]*", text, re.I):
+        return ChatPolicy(0.55, 100, True, "chat")
     # Explicit, self-contained arithmetic should not inherit an old wrong answer.
     if (_MATH.search(text) or re.search(r"\d\s*[-+*/×÷]\s*\d|\d\s*(?:%|percent|per cent)", text, re.I)
             or (re.search(r"\d", text) and re.search(r"\b(?:get off|get on|remain|add|minus|left over)\b", text, re.I))):
