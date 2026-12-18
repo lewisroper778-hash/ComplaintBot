@@ -13,9 +13,10 @@ _SERIOUS = re.compile(r"\b(?:grief|bereave\w*|died|death|funeral|depress\w*|suic
                       r"self.harm|panic attack|anxiety|abuse|assault|emergency|hospital|"
                       r"serious(?:ly)?|upset|struggling|bad day|shit day|scared|"
                       r"mental health|lost my (?:job|mum|dad|friend)|please help|bereavement|"
-                      r"hurt myself|feel hopeless|feeling down|feel down|horrible day|can.t cope|being bullied|chest pain|overdose)\b", re.I)
+                      r"hurt myself|feel hopeless|feeling down|feel down|horrible day|can.t cope|being bullied|chest pain|overdose|"
+                      r"not in the mood|having a breakdown|feel unsafe|i.m in pain)\b", re.I)
 # Anchored social requests stay local; a swear word alone is not a research-routing signal.
-_ROAST_ME = re.compile(r"^(?:please\s+)?(?:roast me|take the piss out of me|give me a (?:good )?roast|mock my (?:gaming|gameplay|aim|landing))(?:[.!?]*|[, ]+please[.!?]*)$", re.I)
+_ROAST_ME = re.compile(r"^(?:please\s+)?(?:roast me|take the piss out of me|give me a (?:good )?roast|mock my (?:gaming|gameplay|aim|landing))(?:[, ]+(?:please|don.t hold back|go on))?[.!?]*$", re.I)
 _SOCIAL = re.compile(
     r"^(?:(?:hi|hello|hey|hiya|alright|you alright|how are you|how(?:'s| is) it going|"
     r"what(?:'s| is) up|what are you doing|what have you been up to|are you intelligent|are you bored|morning|evening)(?:[ ,]+(?:dave|mate|pal|you (?:absolute )?(?:melon|toaster|muppet|git)|"
@@ -33,10 +34,13 @@ _GROUP = re.compile(r"\b(?:everyone|you lot|the lads|the group|our group|the squ
 def _plain(text):
     return re.sub(r"^dave[,!: ]+\s*", "", text.strip(), flags=re.I)
 
+def self_roast_requested(text):
+    return bool(_ROAST_ME.fullmatch(_plain(text).replace("’", "'")))
+
 def social_banter(text):
     """Narrow social intents; never classify substantive questions solely by profanity."""
     text = _plain(text)
-    return bool(_SOCIAL.fullmatch(text) or _ROAST_ME.fullmatch(text))
+    return bool(_SOCIAL.fullmatch(text) or self_roast_requested(text))
 
 _REQUESTS = [
     ("name", r"(?:call me|my preferred name is|my nickname is|you can call me) (.+)"),
@@ -118,13 +122,13 @@ def banter_decision(text, profile, recent=(), intent="chat"):
     """Decide consent before choosing style. No inference, storage or cross-user lookup."""
     if serious_context(text, recent):
         return BanterDecision("serious")
-    if profile.get("banter") == "no" or profile.get("mode") == "supportive" or _STOP_BANTER.search(text):
+    if profile.get("banter") == "no" or profile.get("mode") == "supportive" or _STOP_BANTER.search(text) or any(_STOP_BANTER.search(p) for p in recent[-2:]):
         return BanterDecision("clean")
     if profile.get("mode") == "technical" or intent in {"factual", "math"}:
         return BanterDecision("straight")
     # Explicit consent applies only to the current speaker. It is never inferred from
     # insults directed at Dave, from other members, or from old joke content.
-    consent = bool(_ROAST_ME.fullmatch(_plain(text))) or profile.get("banter") == "yes" or (
+    consent = self_roast_requested(text) or profile.get("banter") == "yes" or (
         profile.get("mode") == "banter" and profile.get("banter") != "mild")
     return BanterDecision("casual", consent and intent != "complaint" and not _OTHER_ROAST.search(text))
 
@@ -167,10 +171,7 @@ def tone_instruction(text, profile, settings, recent=(), intent="chat"):
         parts.append("Sound like a warm mate, not a bully.")
     else:
         parts.append("Be direct and civil.")
-    if settings.sarcasm >= 75 and settings.british_humour >= 50 and re.search(r"\b(?:gaming|games?|fortnite|match)\b", text, re.I):
-        parts.append("Style example for a gaming loss: 'Well, that went brilliantly. The victory screen must be on annual leave.' Use fresh wording, not the example verbatim.")
-    if settings.swearing >= 80 and settings.sarcasm >= 75 and re.search(r"\btoaster\b", text, re.I):
-        parts.append("If a user calls you a toaster, a comeback could be: 'Fucking hell, at least I can make breakfast.' Don't reuse that line.")
+    parts.append("On short casual turns, answer in one or two punchy sentences. Skip motivational speeches, formulaic greetings, repeated names and automatic follow-up questions. For substantive requests, give the necessary detail.")
     return " ".join(parts)
 
 
