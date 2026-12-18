@@ -10,6 +10,7 @@ from contextlib import suppress
 from collections import defaultdict, OrderedDict
 
 from entertainment import ConversationGames
+from instant_banter import instant_intent, instant_reply
 from companion import utility, local_now, companion_instruction, natural_reminder, natural_episode
 from calculator import CalculationError, calculate_request, chat_calculation
 from chat_policy import SYSTEM_PROMPT, chat_policy, correction, followup
@@ -66,6 +67,7 @@ MAX_GENERATION_TOKENS = max(150, min(1200, int(os.getenv("DAVE_MAX_GENERATION_TO
 CONTINUATION_TOKENS = max(0, min(240, int(os.getenv("DAVE_CONTINUATION_TOKENS", "240"))))
 STREAM_REPLIES = os.getenv("DAVE_STREAM_REPLIES", "true").strip().lower() == "true"
 PERSONALITY = PersonalitySettings.from_env()
+INSTANT_BANTER = os.getenv("DAVE_INSTANT_BANTER", "true").strip().lower() == "true"
 HISTORY_MESSAGES = max(1, int(os.getenv("HISTORY_MESSAGES", "8")))
 MEMORY_DB_PATH = os.getenv("MEMORY_DB_PATH", "/data/memory.db")
 
@@ -125,7 +127,7 @@ class DodgyDaveBot(commands.Bot):
             timeout=aiohttp.ClientTimeout(total=INFERENCE_SETTINGS.timeout)
         )
         self.ai = OllamaClient(OLLAMA_URL, OLLAMA_MODEL, INFERENCE_SETTINGS)
-        log.info("Dave 4.1: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
+        log.info("Dave 4.2: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
                  OLLAMA_MODEL, INFERENCE_SETTINGS.context, INFERENCE_SETTINGS.concurrency,
                  INFERENCE_SETTINGS.timeout, INFERENCE_SETTINGS.gpu_layers, INFERENCE_SETTINGS.threads,
                  INFERENCE_SETTINGS.keep_alive)
@@ -290,7 +292,7 @@ class DodgyDaveBot(commands.Bot):
                 if reply is None:
                     policy = chat_policy(content)
                     reference = self.own_reply_context(message, user_key)
-                    recent = await asyncio.to_thread(self.memory.recent, user_key, 4)
+                    recent = await asyncio.to_thread(self.memory.recent, user_key, 20 if INSTANT_BANTER and instant_intent(content) else 4)
                     prior_user = [m["content"] for m in recent if m["role"] == "user"]
                     enabled = await asyncio.to_thread(self.memory.profile_enabled, user_key)
                     profile = await asyncio.to_thread(self.memory.facts, user_key) if enabled else {}
@@ -305,8 +307,19 @@ class DodgyDaveBot(commands.Bot):
                     if reply is None:
                         reply = self.games.respond(user_key, content, profile, PERSONALITY, prior_user,
                                                    [m["content"] for m in recent if m["role"] == "assistant"])
+                    # Do not respond to another member's message as if it were aimed at Dave.
+                    # Only unreferenced messages or tracked same-user Dave replies use instant banter.
+                    local_banter = False
+                    own_bot_reference = bool(reference and message.reference and
+                        self.reply_owners.get(getattr(message.reference.resolved, "id", None)) == user_key)
+                    if (reply is None and INSTANT_BANTER and not fact and
+                            (not message.reference or own_bot_reference)):
+                        reply = instant_reply(content, profile, PERSONALITY, prior_user,
+                                              [m["content"] for m in recent if m["role"] == "assistant"],
+                                              intent=policy.intent)
+                        local_banter = reply is not None
                     if reply is not None:
-                        log.info("Chat route=local_entertainment_or_profile")
+                        log.info("Chat route=%s", "instant_banter" if local_banter else "local_entertainment_or_profile")
                     elif (auto_research(RESEARCH_SETTINGS, content, policy) and not reference
                             and not serious_context(content, prior_user)):
                         async with message.channel.typing():
@@ -809,7 +822,7 @@ async def health_command(interaction: discord.Interaction):
     ai = bot.ai
     uptime = int(time.monotonic() - bot.started_at)
     rss_mib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
-    text = (f"Dave 4.1 | uptime {uptime//3600}h {(uptime%3600)//60}m\n"
+    text = (f"Dave 4.2 | uptime {uptime//3600}h {(uptime%3600)//60}m\n"
             f"Bot peak resident RAM {rss_mib:.1f} MiB (excludes Ollama) | "
             f"Chat replies {bot.chat_replies}, errors {bot.chat_errors}\n"
             f"Inference admitted {ai._admitted if ai else 0} | last generation {ai.last_rate if ai else 0:.2f} tok/s\n"
@@ -830,7 +843,7 @@ async def health_command(interaction: discord.Interaction):
 async def botstatus(interaction: discord.Interaction):
 
     await interaction.response.send_message(
-        f"Dodgy Dave 4.1 is online. "
+        f"Dodgy Dave 4.2 is online. "
         f"AI endpoint: `{OLLAMA_URL}` | "
         f"Model: `{OLLAMA_MODEL}` | "
         f"Context: {INFERENCE_SETTINGS.context} tokens | "
@@ -840,7 +853,7 @@ async def botstatus(interaction: discord.Interaction):
         f"Keep-alive: {INFERENCE_SETTINGS.keep_alive} | "
         f"Research: {RESEARCH_SETTINGS.mode} | Wikipedia: {RESEARCH_SETTINGS.wikipedia} | "
         f"Web search: {bool(RESEARCH_SETTINGS.brave_key)} | "
-        f"Streaming: {STREAM_REPLIES} | Personal profiles: opt-in",
+        f"Streaming: {STREAM_REPLIES} | Instant banter: {INSTANT_BANTER} | Personal profiles: opt-in",
         ephemeral=True
     )
 
