@@ -2,6 +2,7 @@
 import re
 import time
 import random
+import unicodedata
 from collections import OrderedDict
 from dataclasses import dataclass
 
@@ -39,9 +40,122 @@ def normalise(text):
     return re.sub(r"[.!?]+$", "", text.strip()).casefold().replace("’", "'")
 
 
+# All names are supplied by the players, not taken from a celebrity catalogue.
+# Only an explicit game title (or an explicit follow-up) opens this route.
+_PARTY_PREFIX = re.compile(
+    r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave[\s,!:]+", re.I)
+_PARTY_START = re.compile(
+    r"^(?:(?:please\s+)?(?:let['’]?s play|play|do|answer)\s+)?"
+    r"(?:kiss\s*[,/–-]?\s*marry\s*[,/–-]?\s*(?:kill|eliminate)|"
+    r"marry\s*[,/–-]?\s*kiss\s*[,/–-]?\s*(?:kill|eliminate)|kmk|fmk)"
+    r"(?=$|[\s:?!,.])\s*[:?!,.]*\s*(?:with\b\s*)?(.*)$", re.I | re.S)
+_PARTY_FOLLOW = re.compile(
+    r"^(?:answer (?:the|that) question[,: ]*)?"
+    r"(?:who would you kiss\s*[,? ]*who would you marry\s*[,? ]*(?:and\s+)?who would you (?:kill|eliminate)|"
+    r"who would you kiss[ ,]+marry[ ,]+(?:and )?(?:kill|eliminate)|"
+    r"answer (?:the |that )?kmk(?: question)?|give (?:me|us) (?:your|the) (?:kmk|kiss marry kill) (?:choices|answer))"
+    r"[.!?]*$", re.I)
+_OTHER_PARTY = {
+    "truth_dare": r"(?:truth or dare|(?:let['’]?s play|play) truth or dare)",
+    "two_truths": r"(?:two truths and a lie|(?:let['’]?s play|play) two truths and a lie)",
+    "never": r"(?:never have i ever|(?:let['’]?s play|play) never have i ever)",
+    "this_that": r"(?:this or that|(?:let['’]?s play|play) this or that)",
+}
+_TRUTHS = (
+    (("An octopus has three hearts.", "A hexagon has six sides.", "The Moon is larger than Earth."), 2),
+    (("Venus is a planet.", "A triangle has four sides.", "Water freezes at 0°C at standard pressure."), 1),
+    (("A square has five sides.", "Mars is known as the Red Planet.", "A kilometre is 1,000 metres."), 0),
+)
+_TRUTH_PROMPTS = ("What's your most ridiculous gaming fail?", "What's the silliest thing that makes you laugh?",
+                  "What harmless opinion would you defend forever?")
+_DARES = ("Describe your day using only three emojis.", "Invent a terrible name for a fictional airline.",
+          "Write a dramatic one-line review of a sandwich.")
+_NEVER_PROMPTS = ("Never have I ever walked into a room and forgotten why.",
+                  "Never have I ever lost a game and blamed the controller.",
+                  "Never have I ever laughed at my own terrible joke.")
+
+
+def _party_text(text):
+    return _PARTY_PREFIX.sub("", text.strip()).strip()
+
+
+def _party_start(text):
+    return _PARTY_START.fullmatch(_party_text(text))
+
+
+def _party_follow(text):
+    return bool(_PARTY_FOLLOW.fullmatch(_party_text(text)))
+
+
+def _name_list(text):
+    """Split names, respecting quoted names containing separators; preserve spelling."""
+    if len(text) > 600:
+        return ()
+    text = re.sub(r"^with\s+", "", text.strip(), flags=re.I)
+    # Double quotes permit literally any separator inside a name. Apostrophes
+    # (O'Connor, D’Angelo) are ordinary letters/punctuation, not quote delimiters.
+    out, buf, quoted, i = [], [], False, 0
+    while i < len(text):
+        c = text[i]
+        if c == '"':
+            if quoted and text[i:i+2] == '""':
+                buf.append('"')
+                i += 2
+                continue
+            quoted = not quoted
+        elif not quoted and (c in ",;|\n" or text[i:i+5].casefold() == " and "):
+            out.append("".join(buf).strip())
+            buf = []
+            if c not in ",;|\n":
+                i += 4
+        else:
+            buf.append(c)
+        i += 1
+    if quoted:
+        return ()
+    out.append("".join(buf).strip())
+    # Oxford commas create one empty field before "and".
+    out = [name for name in out if name]
+    if len(out) != 3:
+        return ()
+    if any(len(n) > 120 or not any(c.isalnum() for c in n)
+           or any(unicodedata.category(c) in {"Cc", "Cs"} for c in n)
+           or re.search(r"https?://|<[@#]|\x60", n, re.I) for n in out):
+        return ()
+    if len({unicodedata.normalize("NFC", n).casefold() for n in out}) != 3:
+        return ()
+    return tuple(out)
+
+
+def _display(value):
+    # Literal user-supplied names/options; no markdown injection or mentions.
+    return re.sub(r"([\\*_~|<>\[\]#!])", r"\\\1", value).replace("@", "@\u200b")
+
+
+def _choice_options(text):
+    match = re.fullmatch(r"(?:would you rather|this or that)\s*[: ,]+(.+?)\s+or\s+(.+?)[?]?",
+                         _party_text(text), re.I)
+    if not match:
+        return ()
+    options = tuple(m.strip() for m in match.groups())
+    # Only route short, harmless game choices; serious or violent choices are
+    # handled by normal safeguards instead of randomly recommending an action.
+    if any(not x or len(x) > 100 or re.search(r"\b(?:kill|hurt|harm|suicide|attack|die|overdose|steal|rape|murder)\b|https?://|<[@#]|\x60", x, re.I)
+           for x in options):
+        return ()
+    return options
+
+
 def game_request(text):
     """Explicit requests only: never hijack an unrelated factual query."""
-    text = normalise(text)
+    if _party_start(text) or _party_follow(text):
+        return "kmk"
+    if _choice_options(text):
+        return "custom_choice"
+    text = normalise(_party_text(text))
+    for kind, pattern in _OTHER_PARTY.items():
+        if re.fullmatch(pattern, text):
+            return kind
     patterns = {
         "quiz": r"(?:quiz me|(?:give|start|do|play|host) (?:me |us )?(?:a |an |some )?(?:trivia|quiz|trivia quiz)|(?:let's|lets) (?:play|do) (?:a )?quiz)",
         "riddle": r"(?:(?:tell|give|ask) (?:me|us) (?:a |another )riddle|(?:let's|lets) (?:do|play) a riddle|another riddle)",
@@ -72,11 +186,18 @@ class ConversationGames:
         self.rng = rng or random.Random()
         self.clock = clock
         self.games = OrderedDict()
+        # Only explicit, public game choices; no profile or conversation data.
+        self.party_rounds = OrderedDict()
 
     def clear(self, key):
         self.games.pop(key, None)
+        if key[0] in self.party_rounds and self.party_rounds[key[0]][0] == key:
+            self.party_rounds.pop(key[0], None)
 
     def _prune(self, now):
+        for channel, (_, _, touched) in list(self.party_rounds.items()):
+            if now - touched >= self.ttl:
+                self.party_rounds.pop(channel, None)
         for key, state in list(self.games.items()):
             if now - state.touched >= self.ttl:
                 self.clear(key)
@@ -84,16 +205,20 @@ class ConversationGames:
     def _start(self, key, kind, now, recent_replies=()):
         # Exclude the previous opening prompt where possible; sample unique quiz rounds.
         prev = self.games.get(key)
-        bank = {"quiz": QUIZ, "riddle": RIDDLES, "choice": CHOICES}.get(kind)
+        bank = {"quiz": QUIZ, "riddle": RIDDLES, "choice": CHOICES, "two_truths": _TRUTHS, "this_that": CHOICES}.get(kind)
         if bank:
             options = list(bank)
             if prev and prev.kind == kind and prev.items[0] in options:
                 options.remove(prev.items[0])
             # The last delivered replies are already scoped by the caller.
             # Avoid the last few exact questions, even after a completed game.
-            fresh = [item for item in options if not any(item[0] in reply for reply in recent_replies)]
+            fresh = [item for item in options if not any(
+                (item[0] if isinstance(item[0], str) else item[0][0]) in reply
+                for reply in recent_replies)]
             count = 3 if kind == "quiz" else 1
             items = tuple(self.rng.sample(fresh if len(fresh) >= count else options, count))
+        elif kind in {"truth_dare", "never", "kmk"}:
+            items = ((),)
         else:
             items = (self.rng.randint(1, 20),)
         state = Game(kind, items, now)
@@ -103,8 +228,7 @@ class ConversationGames:
             self.games.popitem(last=False)
         return state
 
-    @staticmethod
-    def _question(state):
+    def _question(self, state):
         item = state.items[state.index]
         if state.kind == "quiz":
             question, options, _ = item
@@ -112,9 +236,49 @@ class ConversationGames:
                 f"{letter}) {option}" for letter, option in zip("ABC", options))
         if state.kind == "riddle":
             return item[0] + "\nReply with your guess, or say ‘I give up’."
-        if state.kind == "choice":
+        if state.kind == "truth_dare":
+            return "Truth or dare? Your choice."
+        if state.kind == "never":
+            return " ".join(("Your round (not a claim about me):", self.rng.choice(_NEVER_PROMPTS))) + " Have you?"
+        if state.kind == "two_truths":
+            return "Two truths and a lie — spot the lie:\n" + "\n".join(
+                f"{letter}) {statement}" for letter, statement in zip("ABC", item[0]))
+        if state.kind in {"choice", "this_that"}:
             return f"Would you rather…\nA) {item[0]}\nB) {item[1]}?"
         return "I'm thinking of a number between 1 and 20. Five guesses. Reply with your number."
+
+    def _kmk(self, key, text, now, cheeky, swear):
+        match = _party_start(text)
+        follow = _party_follow(text)
+        if match and not match[1].strip():
+            self.clear(key)
+            self._start(key, "kmk", now)
+            return 'Give me three names, separated by commas. Anyone you like.'
+        if follow:
+            round_ = self.party_rounds.get(key[0])
+            if not round_:
+                return "Give me the three names first, then I'll make my picks."
+            names = round_[1]
+        else:
+            if not match and ("?" in text or re.match(r"^(?:how|why|what|when|where|who|please|can you|could you|i want|i will)\b", _party_text(text), re.I)):
+                return None
+            names = _name_list(match[1] if match else _party_text(text))
+            if not names:
+                if not match:
+                    return None
+                self.clear(key)
+                self._start(key, "kmk", now)
+                return 'I need three different names, separated by commas. Put names containing commas or “and” in double quotes.'
+            self.games.pop(key, None)
+            names = tuple(self.rng.sample(names, 3))
+            self.party_rounds[key[0]] = (key, names, now)
+            self.party_rounds.move_to_end(key[0])
+            while len(self.party_rounds) > self.capacity:
+                self.party_rounds.popitem(last=False)
+        intro = self.rng.choice(("Bloody hell, what a line-up.", "Well, fuck me, that's a decision.")) if swear else (
+            self.rng.choice(("Right, here goes.", "What a line-up.")) if cheeky else "My game picks:")
+        return (f"{intro}\nKiss: **{_display(names[0])}**\nMarry: **{_display(names[1])}**"
+                f"\nEliminate (game only): **{_display(names[2])}**")
 
     def respond(self, key, text, profile, settings, recent=(), recent_replies=()):
         now = self.clock()
@@ -123,7 +287,7 @@ class ConversationGames:
         if decision.mode == "serious":
             self.clear(key)
             return None
-        value = normalise(text)
+        value = normalise(_party_text(text))
         state = self.games.get(key)
         start = game_request(text)
         cheeky = decision.mode == "casual" and settings.sarcasm >= 75
@@ -133,6 +297,16 @@ class ConversationGames:
             return "Game stopped. Back to normal chat."
         if not state and not start and cheeky and re.fullmatch(r"(?:i(?:'m| am) bored|entertain (?:me|us))", value):
             start = "choice"
+        if start == "kmk" or (state and state.kind == "kmk" and not start):
+            answer = self._kmk(key, text, now, cheeky, swear)
+            if answer is not None:
+                return answer
+            # Do not swallow unrelated conversation while waiting for names.
+            return None
+        if start == "custom_choice":
+            self.clear(key)
+            pick = self.rng.choice(_choice_options(text))
+            return ("I'll go with " + _display(pick) + (". Sod the other option." if swear else "."))
         if start:
             state = self._start(key, start, now, recent_replies)
             prefix = "Right, let's have a go. " if cheeky else ""
@@ -144,14 +318,30 @@ class ConversationGames:
         item = state.items[state.index]
         guess = re.sub(r"^(?:my (?:guess|answer) is|i guess|i think it(?:'s| is)|answer:|guess:)\s+", "", value)
         explicit = guess != value
-        if state.kind in {"quiz", "choice"}:
+        if state.kind == "truth_dare":
+            if value not in {"truth", "dare"}:
+                return None
+            self.clear(key)
+            return self.rng.choice(_TRUTH_PROMPTS if value == "truth" else _DARES)
+        if state.kind == "never":
+            if value not in {"i have", "i haven't", "never", "have", "haven't", "yes", "no"}:
+                return None
+            self.clear(key)
+            return "Fair enough! Another round whenever you're ready."
+        if state.kind == "two_truths":
+            if surrender or guess in {"a", "b", "c", "1", "2", "3"}:
+                index = item[1]
+                self.clear(key)
+                return f"The lie is **{chr(65+index)}) {item[0][index]}**"
+            return None
+        if state.kind in {"quiz", "choice", "this_that"}:
             options = item[1] if state.kind == "quiz" else item
             option = next((i for i, label in enumerate(options) if guess == label.casefold()), None)
             if option is None and re.fullmatch("[abc]" if state.kind == "quiz" else "[ab]", guess):
                 option = ord(guess) - ord("a")
             if option is None and not surrender:
                 return None
-            if state.kind == "choice":
+            if state.kind in {"choice", "this_that"}:
                 self.clear(key)
                 if surrender:
                     return "Fair enough. Both options were ridiculous."
