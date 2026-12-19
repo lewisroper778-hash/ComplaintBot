@@ -79,6 +79,8 @@ Run `python -m unittest discover -s tests -v` from the project directory. Tests 
 - Also try `truth or dare`, `two truths and a lie`, `never have I ever`, `this or that` or `would you rather fly or drive?`. These use local, bounded prompts or playful choices; no new slash commands. Existing quiz, riddle and number games remain available. Serious-context and clean-tone overrides still apply. Genuine threats are not party-game requests.
 - No inference, research or new database migration is required for the supported local game turns; existing chat-memory settings remain in effect. Llama 3.2 3B and Qwen configuration remain unchanged.
 
+- The owner-authored “top or bottom?” house joke replies instantly with “yaas queen, bottom all the way go big or go home” for direct conversational variants, not unrelated technical questions. This is persona banter, not a real sexual identity or experience; serious-context and banter opt-outs receive a neutral AI acknowledgement instead.
+
 ### 4.3.2 — Context and realistic conversation upgrade
 
 - Explicit hypothetical, fictional and joking language is recognised locally. Dave is instructed to answer hypothetical scenarios using realistic assumptions, distinguish fiction from fact, and avoid saving jokes as preferences. A joke marker such as “just kidding”, “only joking”, or a trailing “lol” stops automatic preference learning; a direct “I was only joking” retracts the preceding matching saved preference if present. Raw messages remain in existing history until /forget. He cannot reliably detect every sarcastic claim or independently verify what people say.
