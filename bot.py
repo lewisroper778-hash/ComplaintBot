@@ -128,7 +128,7 @@ class DodgyDaveBot(commands.Bot):
             timeout=aiohttp.ClientTimeout(total=INFERENCE_SETTINGS.timeout)
         )
         self.ai = OllamaClient(OLLAMA_URL, OLLAMA_MODEL, INFERENCE_SETTINGS)
-        log.info("Dave 4.3.1: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
+        log.info("Dave 4.3.2: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
                  OLLAMA_MODEL, INFERENCE_SETTINGS.context, INFERENCE_SETTINGS.concurrency,
                  INFERENCE_SETTINGS.timeout, INFERENCE_SETTINGS.gpu_layers, INFERENCE_SETTINGS.threads,
                  INFERENCE_SETTINGS.keep_alive)
@@ -841,7 +841,7 @@ async def health_command(interaction: discord.Interaction):
     ai = bot.ai
     uptime = int(time.monotonic() - bot.started_at)
     rss_mib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
-    text = (f"Dave 4.3.1 | uptime {uptime//3600}h {(uptime%3600)//60}m\n"
+    text = (f"Dave 4.3.2 | uptime {uptime//3600}h {(uptime%3600)//60}m\n"
             f"Bot peak resident RAM {rss_mib:.1f} MiB (excludes Ollama) | "
             f"Chat replies {bot.chat_replies}, errors {bot.chat_errors}\n"
             f"Inference admitted {ai._admitted if ai else 0} | last generation {ai.last_rate if ai else 0:.2f} tok/s\n"
@@ -862,7 +862,7 @@ async def health_command(interaction: discord.Interaction):
 async def botstatus(interaction: discord.Interaction):
 
     await interaction.response.send_message(
-        f"Dodgy Dave 4.3.1 is online. "
+        f"Dodgy Dave 4.3.2 is online. "
         f"AI endpoint: `{OLLAMA_URL}` | "
         f"Model: `{OLLAMA_MODEL}` | "
         f"Context: {INFERENCE_SETTINGS.context} tokens | "
