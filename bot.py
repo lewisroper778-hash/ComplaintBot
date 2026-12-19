@@ -13,10 +13,10 @@ from entertainment import ConversationGames
 from instant_banter import instant_intent, instant_reply, aircraft_preference_reply
 from companion import utility, local_now, companion_instruction, natural_reminder, natural_episode
 from calculator import CalculationError, calculate_request, chat_calculation
-from chat_policy import SYSTEM_PROMPT, LLAMA_SYSTEM_PROMPT, chat_policy, correction, followup
+from chat_policy import SYSTEM_PROMPT, LLAMA_SYSTEM_PROMPT, chat_policy, correction, followup, revision
 from memory import ConversationMemory
 from reply_format import format_reply, discord_chunks
-from personality import PersonalitySettings, extract_fact, tone_instruction, serious_context, reply_context, FIELDS, banter_decision, relevant_running_joke, entertainment_style, stop_banter_reply
+from personality import PersonalitySettings, extract_fact, tone_instruction, serious_context, reply_context, FIELDS, banter_decision, relevant_running_joke, entertainment_style, stop_banter_reply, context_mode, memory_request, retract_joke, relevant_profile, corrected_preference
 from research import (ResearchClient, ResearchSettings, auto_research, clean_query,
                       research_response, UNAVAILABLE, local_knowledge_topic)
 from ollama_client import (InferenceError, InferenceSettings, OllamaClient,
@@ -300,13 +300,47 @@ class DodgyDaveBot(commands.Bot):
                     enabled = await asyncio.to_thread(self.memory.profile_enabled, user_key)
                     profile = await asyncio.to_thread(self.memory.facts, user_key) if enabled else {}
                     fact = extract_fact(content)
+                    request = memory_request(content)
+                    corrected_fact = corrected_preference(content, prior_user[-1], profile) if enabled and prior_user else None
+                    if corrected_fact and not serious_context(content, prior_user):
+                        saved = await asyncio.to_thread(self.memory.remember, user_key, *corrected_fact)
+                        if saved:
+                            reply = f"Got it — I've corrected your saved {corrected_fact[0].replace('_', ' ')}."
+                    if request:
+                        action, field = request
+                        label = field.replace("_", " ")
+                        if action == "delete":
+                            removed = await asyncio.to_thread(self.memory.forget_fact, user_key, field)
+                            reply = (f"I've deleted your saved {label}." if removed
+                                     else f"I don't have a saved {label} to delete.") + " Old messages remain until /forget."
+                        elif field in profile:
+                            reply = f"You told me your {label} is {profile[field]}."
+                        elif field == "name":
+                            reply = f"Your Discord display name is {message.author.display_name}; I don't have a saved preferred name."
+                        else:
+                            reply = f"I don't have your {label} saved." + (" Tell me what it is and I'll remember." if enabled else " Enable /profile first if you'd like me to save it.")
+                    if reply is None and retract_joke(content) and not serious_context(content, prior_user):
+                        previous_fact = extract_fact(prior_user[-1]) if prior_user else None
+                        # Undo only the immediate matching preference, not other memories.
+                        if enabled and previous_fact and profile.get(previous_fact[0]) == previous_fact[1]:
+                            await asyncio.to_thread(self.memory.forget_fact, user_key, previous_fact[0])
+                            reply = "Got it — that was a joke. I've removed that saved preference rather than assume it's true."
+                        else:
+                            reply = "Got it — you were joking. I won't treat that as a fact."
+                    if reply is None and revision(content) and not reference and (message.reference or not prior_user):
+                        reply = "Which message or answer do you mean? Reply to it or give me a bit of context."
                     # Explicit nickname requests use the existing opt-in preferred-name field.
-                    if fact and fact[0] == "name" and not serious_context(content, prior_user):
+                    if reply is None and fact and fact[0] == "name" and not serious_context(content, prior_user):
                         if enabled:
                             saved = await asyncio.to_thread(self.memory.remember, user_key, *fact)
                             reply = "Got it — I'll use that name when it fits." if saved else "Enable /profile first to save a nickname."
                         else:
                             reply = "Enable /profile first to save that nickname as a preference. Regular chat history still works as usual."
+                    if (reply is None and enabled and fact and fact[0] not in {"name", "interests"}
+                            and not serious_context(content, prior_user)):
+                        saved = await asyncio.to_thread(self.memory.remember, user_key, *fact)
+                        if saved:
+                            reply = f"Got it — I've saved your {fact[0].replace('_', ' ')}."
                     if reply is None:
                         reply = self.games.respond(user_key, content, profile, PERSONALITY, prior_user,
                                                    [m["content"] for m in recent if m["role"] == "assistant"])
@@ -338,10 +372,10 @@ class DodgyDaveBot(commands.Bot):
                                    bool(followup(content) and prior_user and chat_policy(prior_user[-1]).intent in {"factual", "math"}))
                         tone_intent = "factual" if factual else policy.intent
                         decision = banter_decision(content, profile, prior_user, tone_intent)
-                        recap = await asyncio.to_thread(self.memory.summary, user_key) if enabled and policy.use_history and not factual else []
+                        recap = await asyncio.to_thread(self.memory.summary, user_key, content) if enabled and policy.use_history and not factual else []
                         recap = [item for item in recap if not extract_fact(item)]
                         history, user_context = [], []
-                        if policy.use_history:
+                        if policy.use_history and not (reference and followup(content)):
                             history, user_context = await asyncio.to_thread(
                                 self.memory.prompt_history, user_key, content, HISTORY_MESSAGES - 1,
                                 factual=factual or decision.mode != "casual", profile_enabled=enabled
@@ -357,6 +391,17 @@ class DodgyDaveBot(commands.Bot):
                             style += " " + variation
                         if re.fullmatch(r"(?:hi|hello|hey|hiya|how are you)[!.?]*", content, re.I) and profile.get("name"):
                             style += " Use the preferred name only if natural; no repeated greeting."
+                        mode = context_mode(content)
+                        if mode == "hypothetical":
+                            style += " Answer the hypothetical using realistic assumptions; do not assert the imagined event happened."
+                        elif mode == "fiction":
+                            style += " Treat the requested scenario as fiction or roleplay, not real events or personal memories."
+                        elif mode == "playful":
+                            style += " Recognise the playful or sarcastic framing without treating it as literal evidence."
+                        if revision(content):
+                            style += " Revise the immediately preceding answer or explicit reply, keeping the requested change. Do not restart on an older topic."
+                        if reference:
+                            style += " The explicit reply target takes priority over other historical turns."
                         if knowledge:
                             style += " Explain the established concept directly in plain language. Do not claim you searched or invent precise figures."
                             if knowledge == "aerodynamics":
@@ -368,13 +413,18 @@ class DodgyDaveBot(commands.Bot):
                         if factual:
                             episodes = [] if not policy.use_history else episodes
                         # Profile/recap are data in the user's scope, never system instructions.
-                        context_profile = dict(profile)
-                        if not relevant_running_joke(content, profile, decision):
+                        context_profile = relevant_profile(profile, content, casual=decision.mode == "casual")
+                        if relevant_running_joke(content, profile, decision):
+                            context_profile["running_joke"] = profile["running_joke"]
+                        else:
                             context_profile.pop("running_joke", None)
                         context_data = {"display_name": message.author.display_name[:80],
                                         "profile": context_profile, "recent_topics": recap,
                                         "reply_to_unverified": reference,
                                         "prior_user_messages": user_context,
+                                        "previous_answer_to_revise_unverified": (
+                                            recent[-1]["content"][:800] if revision(content) and (factual or decision.mode != "casual")
+                                            and not reference and recent and recent[-1]["role"] == "assistant" else ""),
                                         "relevant_user_saved_events": episodes,
                                         "uk_local_time": local_now().strftime("%Y-%m-%d %H:%M %Z"),
                                         "conversation": "Discord group chat; respond to this speaker and shared situations they mention. Never assume others consent to roasting or reveal their private history."}
