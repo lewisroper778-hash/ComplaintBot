@@ -8,7 +8,7 @@ from contextlib import closing
 from pathlib import Path
 
 from chat_policy import followup
-from personality import valid_fact, FIELDS, extract_fact
+from personality import valid_fact, FIELDS, extract_fact, context_mode, memory_request, retract_joke
 
 
 def companion_declaration(text):
@@ -208,13 +208,14 @@ class ConversationMemory:
                 "DELETE FROM personal_facts WHERE channel_id=? AND user_id=? AND field=?",
                 (*map(str, key), field)).rowcount)
 
-    def summary(self, key):
+    def summary(self, key, query=None):
         """Bounded extractive recap of own recent user messages; no invented facts."""
         if not self.profile_enabled(key):
             return []
-        exchanges = self.recent(key, 12)
+        exchanges = self.recent(key, 12) if query is None else self.relevant(key, query, 8)
         return [" ".join(m["content"].split())[:120] for m in exchanges
-                if m["role"] == "user" and not companion_declaration(m["content"])][-4:]
+                if m["role"] == "user" and not companion_declaration(m["content"])
+                and not memory_request(m["content"]) and context_mode(m["content"]) == "ordinary"][-4:]
 
     def recent(self, key, max_messages):
         # Return complete exchanges in chronological order, never orphan replies.
@@ -249,7 +250,13 @@ class ConversationMemory:
                    "about remember know say said".split())
 
         def words(text):
-            return {word for word in re.findall(r"[\w]+", text.casefold())
+            def stem(word):
+                if len(word) > 4 and word.endswith("ies"):
+                    return word[:-3] + "y"
+                if len(word) > 4 and word.endswith("s") and not word.endswith("ss"):
+                    return word[:-1]
+                return word
+            return {stem(word) for word in re.findall(r"[\w]+", text.casefold())
                     if len(word) >= 3 and word not in stop}
 
         terms = words(query)
@@ -260,13 +267,20 @@ class ConversationMemory:
                 WHERE channel_id = ? AND user_id = ?
                 ORDER BY id DESC LIMIT ?
             """, (*map(str, key), min(500, max(1, candidate_limit)))).fetchall()
+        # A direct "I was joking" retracts the immediately preceding turn.
+        # Keep raw history for /memory and /forget, not as factual prompt context.
+        retracted_ids = {rows[i+1][0] for i, row in enumerate(rows[:-1])
+                         if retract_joke(row[1])}
+        rows = [row for row in rows if row[0] not in retracted_ids]
         ranked = sorted(
             ((len(terms & words(user)), row_id, user, reply)
              for row_id, user, reply in rows), reverse=True)
         chosen = [(row_id, user, reply) for score, row_id, user, reply in ranked
                   if score > 0][:limit]
-        if rows and followup(query) and rows[0][0] not in {r[0] for r in chosen}:
-            chosen = [rows[0], *chosen[:limit - 1]]
+        if rows and followup(query):
+            # The most recent exchange wins pronoun/revision resolution, even
+            # if older messages share more words. Other matches are optional.
+            chosen = [rows[0], *[row for row in chosen if row[0] != rows[0][0]][:limit - 1]]
         return [{"role": role, "content": content}
                 for _, user, reply in sorted(chosen)
                 for role, content in (("user", user), ("assistant", reply))]
@@ -282,7 +296,10 @@ class ConversationMemory:
         history, user_context = [], []
         for user, assistant in zip(rows[::2], rows[1::2]):
             fact = extract_fact(user["content"])
-            if companion_declaration(user["content"]) or (fact and (profile_enabled or fact[0] == "name")):
+            if (companion_declaration(user["content"]) or memory_request(user["content"])
+                    or retract_joke(user["content"]) or (fact and (profile_enabled or fact[0] == "name"))):
+                continue
+            if not followup(query) and context_mode(query) == "ordinary" and context_mode(user["content"]) != "ordinary":
                 continue
             if factual:
                 user_context.append(user["content"][:400])
