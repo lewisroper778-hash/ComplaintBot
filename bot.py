@@ -10,7 +10,7 @@ from contextlib import suppress
 from collections import defaultdict, OrderedDict
 
 from entertainment import ConversationGames
-from instant_banter import instant_intent, instant_reply, aircraft_preference_reply
+from instant_banter import instant_intent, instant_reply, aircraft_preference_reply, top_bottom_reply
 from companion import utility, local_now, companion_instruction, natural_reminder, natural_episode
 from calculator import CalculationError, calculate_request, chat_calculation
 from chat_policy import SYSTEM_PROMPT, LLAMA_SYSTEM_PROMPT, chat_policy, correction, followup, revision
@@ -341,6 +341,8 @@ class DodgyDaveBot(commands.Bot):
                         saved = await asyncio.to_thread(self.memory.remember, user_key, *fact)
                         if saved:
                             reply = f"Got it — I've saved your {fact[0].replace('_', ' ')}."
+                    if reply is None:
+                        reply = top_bottom_reply(content, profile, PERSONALITY, prior_user)
                     if reply is None:
                         reply = self.games.respond(user_key, content, profile, PERSONALITY, prior_user,
                                                    [m["content"] for m in recent if m["role"] == "assistant"])
