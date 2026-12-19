@@ -9,6 +9,8 @@ from chat_policy import chat_policy, followup, revision
 from memory import ConversationMemory
 from personality import context_mode, extract_fact, memory_request, relevant_profile, corrected_preference
 from research import auto_research, ResearchSettings
+from instant_banter import top_bottom_reply
+from personality import PersonalitySettings
 
 
 class ContextTests(unittest.TestCase):
@@ -25,6 +27,18 @@ class ContextTests(unittest.TestCase):
             self.assertTrue(followup(text), text)
             self.assertTrue(revision(text), text)
             self.assertFalse(auto_research(ResearchSettings(mode="auto"), text, chat_policy(text)))
+
+    def test_top_bottom_house_joke(self):
+        settings = PersonalitySettings()
+        want = "yaas queen, bottom all the way go big or go home"
+        for text in ("Are you top or bottom?", "Dave, are you a top or a bottom?",
+                     "Hey Dave, bottom or top?", "Would you rather be a top or bottom?"):
+            self.assertEqual(top_bottom_reply(text, {}, settings), want)
+        for text in ("Is the top or bottom shelf better?", "Should I use the top or bottom port?",
+                     "Are you top or bottom of the leaderboard?", "Explain top or bottom"):
+            self.assertIsNone(top_bottom_reply(text, {}, settings))
+        self.assertEqual(top_bottom_reply("top or bottom?", {"banter":"no"}, settings), "I'm an AI, so neither.")
+        self.assertEqual(top_bottom_reply("top or bottom?", {}, settings, ["I'm struggling"]), "I'm an AI, so neither.")
 
     def test_preferences_and_scope(self):
         for field, value in (("favourite_airline", "easyJet"), ("favourite_food", "pizza"),
@@ -93,6 +107,8 @@ class ContextDiscordTests(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("favourite_food",instance.memory.facts((11,22)))
                 await instance.on_message(message("Forget my favourite aircraft"))
                 self.assertNotIn("favourite_aircraft",instance.memory.facts((11,22)))
+                await instance.on_message(message("Hey Dave, are you a top or a bottom?", 25))
+                self.assertEqual(instance.deliver.call_args.args[2], "yaas queen, bottom all the way go big or go home")
                 ai.assert_not_awaited()
                 await instance.on_message(message("Make it shorter",24))
                 self.assertIn("Which message",instance.deliver.call_args.args[2])
