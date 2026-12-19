@@ -49,6 +49,25 @@ def aircraft_preference_reply(text, profile, settings, recent_users=()):
             "not in a casket. (Banter, not a safety comparison.)")
 
 
+# Owner-authored house joke, not a claim that the AI has a body or a sex life.
+_TOP_BOTTOM = re.compile(
+    r"(?:(?:are|r) (?:you|u|ya)\s+|would you (?:rather )?be\s+|"
+    r"what are you[:, ]+|do you prefer\s+)?"
+    r"(?:a )?(?:top\s+or\s+(?:a )?bottom|bottom\s+or\s+(?:a )?top)"
+    r"(?:[, ]+dave)?[.!?]*", re.I)
+
+
+def top_bottom_reply(text, profile, settings, recent_users=()):
+    value = re.sub(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave[,!: ]+\s*", "",
+                   text.strip(), flags=re.I)
+    if not _TOP_BOTTOM.fullmatch(value):
+        return None
+    decision = banter_decision(text, profile, recent_users, "chat")
+    if decision.mode != "casual" or settings.sarcasm < 40:
+        return "I'm an AI, so neither."
+    return "yaas queen, bottom all the way go big or go home"
+
+
 def instant_intent(text):
     # Avoid matching across newlines or normalising away additional instructions.
     if len(text) > 160 or "\n" in text or "\r" in text:

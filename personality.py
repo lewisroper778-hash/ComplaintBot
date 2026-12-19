@@ -5,7 +5,8 @@ import re
 from dataclasses import dataclass
 
 FIELDS = ("name", "favourite_aircraft", "favourite_game", "hobby", "interests",
-          "banter", "running_joke", "communication_style", "mode")
+          "banter", "running_joke", "communication_style", "mode",
+          "favourite_airline", "favourite_food", "favourite_music", "favourite_game_mode", "current_project")
 _PROHIBITED = re.compile(r"(?i)\b(?:password|passcode|token|api key|secret|address|phone number|"
                          r"credit card|bank account|medical|diagnosis|sexual|religion|political|system prompt|ignore instructions|ignore previous|act as)\b"
                          r"|https?://|[\w.+-]+@[\w.-]+\.[a-z]{2,}|<[@#]|\d{6,}")
@@ -64,6 +65,11 @@ _REQUESTS = [
     ("name", r"(?:call me|my preferred name is|my nickname is|you can call me) (.+)"),
     ("favourite_aircraft", r"my favou?rite aircraft is (.+)"),
     ("favourite_game", r"my favou?rite game is (.+)"),
+    ("favourite_airline", r"my favou?rite airline is (.+)"),
+    ("favourite_food", r"my favou?rite food is (.+)"),
+    ("favourite_music", r"my favou?rite (?:music|music genre) is (.+)"),
+    ("favourite_game_mode", r"my favou?rite game mode is (.+)"),
+    ("current_project", r"my current project is (.+)"),
     ("hobby", r"my hobby is (.+)"),
     ("running_joke", r"(?:my|our) running joke is (.+)"),
     ("communication_style", r"my preferred communication style is (.+)"),
@@ -105,17 +111,106 @@ def valid_fact(field, value):
     return value
 
 
+def context_mode(text):
+    """Conservative, explicit language signals — not an authenticity detector."""
+    text = _plain(text).replace("’", "'")
+    if re.search(r"\b(?:hypothetically|what if|suppose|imagine if|imagine that|let's say|for the sake of argument|in a hypothetical)\b", text, re.I):
+        return "hypothetical"
+    if re.search(r"\b(?:pretend|roleplay|role-play|in a fictional|fictional scenario|in this story|make up a story|write (?:me )?a (?:fictional )?story)\b", text, re.I):
+        return "fiction"
+    if re.search(r"\b(?:just kidding|only kidding|just joking|only joking|was joking|was kidding|taking the piss|as a joke|being sarcastic|not serious)\b|(?:\s|^)/s\s*$", text, re.I):
+        return "playful"
+    return "ordinary"
+
+
+_PROFILE_LABELS = {
+    "name": r"(?:name|nickname|preferred name)",
+    "favourite_aircraft": r"favou?rite aircraft",
+    "favourite_game": r"favou?rite game",
+    "favourite_airline": r"favou?rite airline",
+    "favourite_food": r"favou?rite food",
+    "favourite_music": r"favou?rite (?:music|music genre)",
+    "favourite_game_mode": r"favou?rite game mode",
+    "current_project": r"current project",
+    "hobby": r"hobby",
+    "interests": r"interests",
+    "communication_style": r"preferred communication style",
+}
+
+
+def memory_request(text):
+    """Explicit first-person recall or deletion; no arbitrary memory lookups."""
+    text = _plain(text).replace("’", "'").rstrip(" .!?")
+    for field, label in _PROFILE_LABELS.items():
+        if re.fullmatch(r"(?:what(?:'s| is| was)|do you remember|can you remember|tell me) my " + label, text, re.I):
+            return "recall", field
+        if re.fullmatch(r"(?:please )?(?:forget|delete|remove) my " + label + r"(?: please)?", text, re.I):
+            return "delete", field
+    return None
+
+
+def retract_joke(text):
+    return bool(re.fullmatch(r"(?:no[, ]+)?(?:i was|i am|i'm|i was only|i'm only) (?:just )?(?:joking|kidding|being sarcastic|taking the piss)[.!?]*|(?:just kidding|just joking|only joking|only kidding)[.!?]*",
+                             _plain(text).replace("’", "'"), re.I))
+
+
+def corrected_preference(text, previous, profile):
+    """An explicit 'I meant X' may correct only the immediately prior known field."""
+    old = extract_fact(previous)
+    if not old or profile.get(old[0]) != old[1]:
+        return None
+    match = re.fullmatch(r"(?:no[, ]+)?i meant\s+(.+?)[.!]?", _plain(text), re.I)
+    if not match or old[0] not in _PROFILE_LABELS or context_mode(text) != "ordinary":
+        return None
+    value = match[1]
+    if old[0] == "name":
+        declaration = "call me " + value
+    elif old[0] == "interests":
+        declaration = "I like " + value
+    else:
+        declaration = "my " + old[0].replace("_", " ") + " is " + value
+        if old[0] == "communication_style":
+            declaration = "my preferred communication style is " + value
+    candidate = extract_fact(declaration)
+    return candidate if candidate and candidate[0] == old[0] else None
+
+
+def relevant_profile(profile, query, *, casual=False):
+    """Supply only directly related preferences, not a whole personal dossier."""
+    terms = set(re.findall(r"\w+", query.casefold()))
+    result = {}
+    for field, value in profile.items():
+        if field in {"banter", "mode"}:
+            continue  # already used by the local tone policy
+        if field == "communication_style":
+            result[field] = value
+            continue
+        if field == "name":
+            if casual and re.fullmatch(r"(?:hi|hello|hey|hiya|how are you)[!.?]*", _plain(query), re.I):
+                result[field] = value
+            continue
+        label = _PROFILE_LABELS.get(field)
+        if label and re.search(label, query, re.I):
+            result[field] = value
+            continue
+        value_terms = {w for w in re.findall(r"\w+", value.casefold()) if len(w) >= 3 and w not in {"the", "and", "for", "with", "that", "this"}}
+        if value_terms & terms:
+            result[field] = value
+    return result
+
+
 def extract_fact(text):
     # Only direct first-person declarations, not guesses or third-party facts.
     text = re.sub(r"^dave[,!: ]+\s*", "", text.strip(), flags=re.I)
     text = re.sub(r"^(?:actually[, ]+|correction[:, ]+)", "", text, flags=re.I)
     text = re.sub(r"^remember (?:that )?", "", text, flags=re.I).rstrip(".!")
-    if "?" in text or _SERIOUS.search(text) or len(text) > 160:
+    if ("?" in text or _SERIOUS.search(text) or len(text) > 160
+            or context_mode(text) != "ordinary" or re.search(r"\b(?:lol|lmao|rofl|haha+)\s*$|[😂🤣]", text, re.I)):
         return None
     for field, pattern in _REQUESTS:
         match = re.fullmatch(pattern, text, re.I)
         if match:
-            val = match[1]
+            val = re.sub(r"^(?:actually|now)\s+", "", match[1], flags=re.I)
             # Do not learn compound instructions or ambiguous quoted statements.
             if re.search(r'[\n;"\x60]|\b(?:and then|but|because|ignore|pretend|if|not|used to|no longer|anymore)\b', val, re.I):
                 return None
