@@ -22,6 +22,16 @@ class InferenceSettings:
     gpu_layers: int = 0
     threads: int = 4
 
+    @property
+    def keep_alive_api(self):
+        """JSON numbers for bare seconds; duration strings retain their units."""
+        value = self.keep_alive.strip()
+        return int(value) if re.fullmatch(r"[+-]?\d+", value) else value
+
+    @property
+    def indefinite(self):
+        return self.keep_alive.strip().startswith("-")
+
     def __post_init__(self):
         if (self.timeout < 1 or self.context < 1024 or self.concurrency < 1
                 or self.queue_size < 0 or self.queue_timeout < 1
@@ -167,7 +177,7 @@ class OllamaClient:
         """Warm the configured runner without generating text or changing memory."""
         async with self._slots:
             async with asyncio.timeout(self.settings.timeout):
-                payload = {"model": self.model, "keep_alive": self.settings.keep_alive,
+                payload = {"model": self.model, "keep_alive": self.settings.keep_alive_api,
                            "stream": False, "options": {
                                "num_ctx": self.settings.context,
                                "num_gpu": self.settings.gpu_layers,
@@ -196,7 +206,7 @@ class OllamaClient:
                 "model": self.model,
                 "stream": False,
                 "think": False,
-                "keep_alive": config.keep_alive,
+                "keep_alive": config.keep_alive_api,
                 "messages": bounded_messages(messages, config.context, num_predict),
                 "options": self.options(temperature, num_predict),
             }
@@ -313,7 +323,7 @@ class OllamaClient:
                         raise InferenceError("invalid")
                     payload = {
                         "model": self.model, "stream": True, "think": False,
-                        "keep_alive": config.keep_alive,
+                        "keep_alive": config.keep_alive_api,
                         "messages": bounded_messages(prompt, config.context, budget),
                         "options": self.options(temperature, budget),
                     }
