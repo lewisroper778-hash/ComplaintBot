@@ -478,7 +478,7 @@ class DodgyDaveBot(commands.Bot):
                                             and not reference and recent and recent[-1]["role"] == "assistant" else ""),
                                         "relevant_user_saved_events": episodes,
                                         "uk_local_time": local_now().strftime("%Y-%m-%d %H:%M %Z"),
-                                        "conversation": "Discord group chat; respond to this speaker and shared situations they mention. Never assume others consent to roasting or reveal their private history."}
+                                        "conversation": "Discord group chat. Dave is the assistant; display_name and profile belong to the current speaker, not Dave. Respond to this speaker only. Never assume others consent to roasting or reveal their private history."}
                         def encode_context():
                             data = context_data
                             if compact_prompt_model(OLLAMA_MODEL):
