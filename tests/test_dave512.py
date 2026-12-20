@@ -1,4 +1,4 @@
-import json
+import asyncio
 import tempfile
 import unittest
 from pathlib import Path
@@ -82,6 +82,9 @@ class Discord512(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(b.memory.speech_choices((11,22)),("innit",))
                 ai.assert_not_awaited()
                 research.assert_not_awaited()
+                with patch.object(bot,"COOLDOWN_SECONDS",30), patch.object(asyncio.get_running_loop(),"time",return_value=5):
+                    await b.on_message(msg("what is your model?",24))
+                    self.assertIn("nemotron-3.5-bolt:e2b",b.deliver.call_args.args[2])
                 b.memory.append((11,22),"How do aircraft fly?","Wings generate lift.")
                 await b.on_message(msg("Why does that happen?"))
                 prompt=str(ai.call_args.args[0])

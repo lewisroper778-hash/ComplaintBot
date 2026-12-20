@@ -339,9 +339,9 @@ class DodgyDaveBot(commands.Bot):
         )
 
         now = asyncio.get_running_loop().time()
-        previous = self.cooldowns.get(user_key, 0)
+        previous = self.cooldowns.get(user_key)
 
-        wait = COOLDOWN_SECONDS - (now - previous)
+        wait = COOLDOWN_SECONDS - (now - previous) if previous is not None else 0
 
         phrase_choice = phrase_request(content)
         boundary_reply = stop_banter_reply(content)
@@ -849,8 +849,8 @@ async def complaint(
         interaction.user.id
     )
 
-    previous = bot.cooldowns.get(user_key, 0)
-    wait = COOLDOWN_SECONDS - (now - previous)
+    previous = bot.cooldowns.get(user_key)
+    wait = COOLDOWN_SECONDS - (now - previous) if previous is not None else 0
 
     if wait > 0:
 
