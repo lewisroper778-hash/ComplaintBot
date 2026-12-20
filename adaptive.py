@@ -19,6 +19,9 @@ CONCEPTS = {
 ALIASES = {word: group for group, words in CONCEPTS.items() for word in words.split()}
 STOP = set("the and for that this what which who how why when where you your yours my me mine have has had can could would should tell please dave about remember know say said was were are from with just like really".split())
 PRIVATE = re.compile(r"\b(?:password|passcode|credentials?|token|api[ -]?key|secret|address|postcode|phone|email|bank|credit card|medical|diagnos\w*|pregnan\w*|health|medication|sexual\w*|gay|lesbian|bisexual|straight|transgender|religio\w*|politic\w*|ethnic\w*|race|disabil\w*|abuse|assault|trauma|suicid\w*|depress\w*|ignore (?:previous |all )?instructions|system prompt)\b|https?://|[\w.+-]+@[\w.-]+\.[a-z]{2,}|<[@#]|\d{6,}", re.I)
+# Obvious credential shapes and IPv4 addresses can appear without a label.
+PRIVATE = re.compile(PRIVATE.pattern + r"|\b[0-9a-f]{32,}\b|\b(?:gh[pousr]_[A-Za-z0-9]{20,}|(?:sk|pk)-[A-Za-z0-9_-]{20,})\b|\b(?:\d{1,3}\.){3}\d{1,3}\b|\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+", re.I)
+
 def safe_memory(text):
     return isinstance(text,str) and len(text) <= 600 and not PRIVATE.search(text)
 

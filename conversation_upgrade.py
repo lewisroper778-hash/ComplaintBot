@@ -20,7 +20,7 @@ def retry_request(text):
     return bool(re.fullmatch(
         r"(?:try again|have another go|answer (?:that|it|my question) again|"
         r"rethink (?:that|it|your answer)|reconsider (?:that|it|your answer)|"
-        r"double[- ]check your (?:answer|working)|check your (?:answer|working) again|"
+        r"double[- ]check your (?:answer|working|maths?|calculations?)|check your (?:answer|working|maths?|calculations?)(?: again)?|"
         r"(?:that(?:'s| is| was) (?:wrong|incorrect)|you got it wrong)[, ]+(?:please )?try again)(?: please)?", value))
 
 

@@ -6,11 +6,11 @@ import asyncio
 import time
 import resource
 import re
-from contextlib import suppress
+from contextlib import suppress, asynccontextmanager
 from collections import defaultdict, OrderedDict
 
 from adaptive import deep_requested, deep_allowed, safe_memory, safe_turn, group_context, available_mib
-from operations import AdminDashboard, backup_database, minecraft_status
+from operations import DAVE_VERSION, AdminDashboard, backup_database, minecraft_status
 from party51 import Party
 from intelligence import SpontaneousBanter, check_requested, checked_answer
 from media import MediaGate, enabled as media_enabled
@@ -21,7 +21,8 @@ from brain import DaveIdentity, local_reasoning, reasoning_instruction, referent
 from instant_banter import instant_intent, instant_reply, aircraft_preference_reply, top_bottom_reply
 from companion import utility, local_now, companion_instruction, natural_reminder, natural_episode
 from calculator import CalculationError, calculate_request, chat_calculation
-from chat_policy import SYSTEM_PROMPT, LLAMA_SYSTEM_PROMPT, chat_policy, correction, followup, revision
+from reasoning_tools import passenger_manifest, inventory_question
+from chat_policy import SYSTEM_PROMPT, LLAMA_SYSTEM_PROMPT, chat_policy, correction, followup, revision, continuation
 from memory import ConversationMemory
 from conversation import phrase_request, frustration_feedback, runtime_reply, suppress_fillers
 from morning import greeting_choice, morning_date, greeting
@@ -128,6 +129,9 @@ class DodgyDaveBot(commands.Bot):
         self.research_presentation = ResearchPresentation()
         self.explicit_mentions = ExplicitMentions()
         self.cooldowns = {}
+        self.pending_chat = set()
+        self.queue_rejections = 0
+        self.local_reasoning_count = 0
         self.reply_owners = OrderedDict()
         self.started_at = time.monotonic()
         self.reminder_task = None
@@ -160,8 +164,8 @@ class DodgyDaveBot(commands.Bot):
             timeout=aiohttp.ClientTimeout(total=INFERENCE_SETTINGS.timeout)
         )
         self.ai = OllamaClient(OLLAMA_URL, OLLAMA_MODEL, INFERENCE_SETTINGS)
-        log.info("Dave 5.2.1: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
-                 OLLAMA_MODEL, INFERENCE_SETTINGS.context, INFERENCE_SETTINGS.concurrency,
+        log.info("Dave %s: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
+                 DAVE_VERSION, OLLAMA_MODEL, INFERENCE_SETTINGS.context, INFERENCE_SETTINGS.concurrency,
                  INFERENCE_SETTINGS.timeout, INFERENCE_SETTINGS.gpu_layers, INFERENCE_SETTINGS.threads,
                  INFERENCE_SETTINGS.keep_alive)
 
@@ -302,6 +306,38 @@ class DodgyDaveBot(commands.Bot):
         self.reply_owners.move_to_end(sent.id)
         while len(self.reply_owners) > 1000:
             self.reply_owners.popitem(last=False)
+
+    @asynccontextmanager
+    async def chat_slot(self, key, priority=False):
+        """One queued chat per user in addition to the currently active turn."""
+        lock = self.user_locks[key]
+        if not priority and key in self.pending_chat:
+            self.queue_rejections += 1
+            yield False
+            return
+        if lock.locked() and not priority:
+            self.pending_chat.add(key)
+            try:
+                await lock.acquire()
+            finally:
+                self.pending_chat.discard(key)
+        else:
+            await lock.acquire()
+        try:
+            yield True
+        finally:
+            lock.release()
+
+    def clear_session_context(self, key):
+        """Forget ephemeral game/reply/source context as well as the SQLite rows."""
+        self.games.clear(key)
+        self.group_quiz.clear(key)
+        self.research_presentation.clear(key)
+        self.spontaneous.set(key, False)
+        # Keep ownership of other users' replies intact.
+        for message_id, owner in list(self.reply_owners.items()):
+            if owner == key:
+                self.reply_owners.pop(message_id, None)
 
     async def resolve_reply(self, message):
         ref = getattr(message, "reference", None)
@@ -460,7 +496,10 @@ class DodgyDaveBot(commands.Bot):
             await asyncio.to_thread(self.memory.set_spontaneous,user_key,False)
         mention_request = parse_request(content, self.user.id if self.user else 0)
         stopping_mentions = mention_request and mention_request[0] == "stop"
-        if wait > 0 and boundary_reply is None and not stopping_mentions and not phrase_choice and morning_choice is None and memory_choice is None and feedback is None and not retry_choice and not (followup(content) and not self.user_locks[user_key].locked()) and not style_choice and not review_choice and not friendship_remove and not research_requested:
+        if wait > 0 and boundary_reply is None and not stopping_mentions and not phrase_choice and morning_choice is None and memory_choice is None and feedback is None and not retry_choice and not followup(content) and not message.reference and not style_choice and not review_choice and not friendship_remove and not research_requested:
+            if re.match(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave(?:[,!: ]|$)", message.content, re.I):
+                await message.reply("Give me a second between new questions, or reply to my answer to continue.",
+                                    mention_author=False, allowed_mentions=discord.AllowedMentions.none())
             await self.process_commands(message)
             return
 
@@ -469,7 +508,12 @@ class DodgyDaveBot(commands.Bot):
         original_content = content
         content = content[:MAX_INPUT_CHARS]
 
-        async with self.user_locks[user_key]:
+        priority = bool(memory_choice or boundary_reply or stopping_mentions or phrase_choice or style_choice or review_choice)
+        async with self.chat_slot(user_key, priority=priority) as admitted:
+            if not admitted:
+                await message.reply("I've already got a follow-up queued for you. Let me finish those first.",
+                                    mention_author=False, allowed_mentions=discord.AllowedMentions.none())
+                return
 
             # Only this deterministic, explicit command can notify a member.
             # Do not pass user IDs, opt-outs or ping responses into AI history.
@@ -558,18 +602,19 @@ class DodgyDaveBot(commands.Bot):
                         reply="This deletes your live saved chat, preferences and notes in this channel and stops memory. Say 'confirm forget everything about me' to proceed. Existing backups are not erased."
                     elif action=="forget_all":
                         await asyncio.to_thread(self.memory.forget,user_key)
-                        self.research_presentation.clear(user_key)
+                        self.clear_session_context(user_key)
                         reply="I've deleted your live memories here and stopped saving new ones. Older backups may still contain them."
                     elif action in ("on","off"):
                         await asyncio.to_thread(self.memory.set_profile,user_key,action=="on")
                         if action=="off":
-                            self.research_presentation.clear(user_key)
+                            self.clear_session_context(user_key)
                         reply="I'll remember ordinary non-sensitive preferences again." if action=="on" else "I've stopped remembering you here. Say 'forget everything about me' to delete the old chat history too."
                     elif action=="note":
                         removed=await asyncio.to_thread(self.memory.forget_episode,user_key,topic)
                         reply="I've removed that saved note." if removed else "I don't have a saved note by that title."
                     elif action=="last":
                         removed=await asyncio.to_thread(self.memory.forget_last,user_key)
+                        self.clear_session_context(user_key)
                         reply="I've removed your latest saved exchange and any matching preference from it." if removed else "There isn't a saved exchange to remove."
                 if reply is None and style_choice:
                     store_exchange=False
@@ -597,7 +642,7 @@ class DodgyDaveBot(commands.Bot):
                     else:
                         store_exchange=False
                         reply="Fair point. Could you paste the question you want me to reconsider? I don't want to guess which answer you mean."
-                if reply is None and retry_choice and reference:
+                if reply is None and (retry_choice or feedback=="negative") and reference:
                     retry_previous_answer = reference
                     if referenced_exchange:
                         content, retry_previous_answer = referenced_exchange
@@ -678,8 +723,17 @@ class DodgyDaveBot(commands.Bot):
                         await asyncio.to_thread(self.memory.quiz_point,user_key,message.author.display_name)
                 if reply is None:
                     reply = self.party.respond(user_key,content)
-                if not reference or retry_previous_answer:
-                    reply = reply or chat_calculation(content) or utility(content) or local_reasoning(content)
+                if reply is None and (not reference or retry_previous_answer):
+                    verified = (chat_calculation(content) or passenger_manifest(content)
+                                or utility(content) or local_reasoning(content))
+                    if verified is None and re.search(r"\bhow many .+ do i have left\b", content, re.I):
+                        authorised_history = await asyncio.to_thread(self.memory.recent, user_key, HISTORY_MESSAGES)
+                        verified = inventory_question(content, authorised_history)
+                    if verified is not None:
+                        self.local_reasoning_count += 1
+                        reply = verified
+                        if retry_previous_answer:
+                            reply = "I've recalculated it from the original inputs.\n" + reply
                 if reply is None:
                     policy = chat_policy(content)
                     knowledge = local_knowledge_topic(content) if policy.intent == "factual" else None
@@ -716,7 +770,7 @@ class DodgyDaveBot(commands.Bot):
                             reply = "Got it — that was a joke. I've removed that saved preference rather than assume it's true."
                         else:
                             reply = "Got it — you were joking. I won't treat that as a fact."
-                    if reply is None and (revision(content) or (followup(content) and message.reference)) and not reference and (message.reference or not prior_user):
+                    if reply is None and (revision(content) or continuation(content) or (followup(content) and message.reference)) and not reference and (message.reference or not prior_user):
                         reply = "Which message or answer do you mean? Reply to it or give me a bit of context."
                     # Explicit nickname requests use the existing opt-in preferred-name field.
                     if reply is None and fact and fact[0] == "name" and not serious_context(content, prior_user):
@@ -819,6 +873,8 @@ class DodgyDaveBot(commands.Bot):
                             style += " Recognise the playful or sarcastic framing without treating it as literal evidence."
                         if followup(content):
                             style += " Resolve that/it/this and follow-up references using the immediately preceding relevant exchange. Answer the intended question first; don't change the subject or merely repeat the previous answer."
+                        if continuation(content):
+                            style += " Continue the immediately previous answer from where it ended; do not repeat the existing answer. If already complete, ask which part to expand."
                         if revision(content):
                             style += " Revise the immediately preceding answer or explicit reply, keeping the requested change. Do not restart on an older topic."
                         if repeat_fillers and not factual and policy.intent!="creative":
@@ -1216,10 +1272,7 @@ async def forget(interaction: discord.Interaction, confirm: bool):
         # The same lock as chat prevents an in-flight reply from restoring deleted history.
         async with bot.user_locks[key]:
             count = await asyncio.to_thread(bot.memory.forget, key)
-            bot.games.clear(key)
-            bot.group_quiz.clear(key)
-            bot.research_presentation.clear(key)
-            bot.spontaneous.set(key, False)
+            bot.clear_session_context(key)
         await interaction.followup.send(
             f"Deleted {count} saved exchanges, your profile, events and reminders in this channel. "
             "This also disables automatic memory here until you re-enable it. This does not delete Discord messages or NAS backups.",
@@ -1242,10 +1295,7 @@ async def profile_command(interaction: discord.Interaction, enabled: bool):
     async with bot.user_locks[key]:
         await asyncio.to_thread(bot.memory.set_profile, key, enabled)
         if not enabled:
-            bot.games.clear(key)
-            bot.group_quiz.clear(key)
-            bot.research_presentation.clear(key)
-            bot.spontaneous.set(key, False)
+            bot.clear_session_context(key)
     await interaction.followup.send(
         "Personal memory enabled here. Use /remember or tell me a simple preference. "
         "Relevant facts may appear in my public replies. Use /memories and /episodes to inspect, /profile false to disable. /episode saves an important event."
@@ -1530,16 +1580,30 @@ async def quiz_scores(interaction: discord.Interaction):
 
 register_media(bot, ask_ollama, IDENTITY, COMPLAINT_CHANNEL_ID)
 
+@bot.tree.command(name="dave_help", description="Discover Dave's commands, memory controls and reasoning tools.")
+async def dave_help(interaction: discord.Interaction):
+    await interaction.response.send_message(
+        "**Ask Dave**: speak naturally or reply to one of my answers. Say “try again” to reconsider. "
+        "Maths and supported word problems run locally; other questions use Ollama.\n"
+        "**Tools**: /calculate, /utility, /research, /minecraft.\n"
+        "**Memory**: /memory, /memories, /remember, /learn, /recall, /memory_search, /memory_help. "
+        "Use /profile false to stop new memory, or /forget to delete it in this channel.\n"
+        "**Companion**: /mode, /remind, /reminders, /cancel_reminder, /episodes, /quiz_scores.\n"
+        "**Diagnostics**: /health and /botstatus. Replies are not guaranteed correct; ask me to check the assumptions.",
+        ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
 @bot.tree.command(name="health", description="View non-sensitive bot performance and uptime.")
 async def health_command(interaction: discord.Interaction):
     ai = bot.ai
     uptime = int(time.monotonic() - bot.started_at)
     rss_mib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
-    text = (f"Dave 5.2.1 | uptime {uptime//3600}h {(uptime%3600)//60}m\n"
+    text = (f"Dave {DAVE_VERSION} | uptime {uptime//3600}h {(uptime%3600)//60}m\n"
             f"Bot peak resident RAM {rss_mib:.1f} MiB (excludes Ollama) | available headroom {available_mib()} MiB | "
-            f"Chat replies {bot.chat_replies}, errors {bot.chat_errors}\n"
-            f"Inference admitted {ai._admitted if ai else 0} | last generation {ai.last_rate if ai else 0:.2f} tok/s\n"
+            f"Chat replies {bot.chat_replies}, errors {bot.chat_errors} | verified local answers {bot.local_reasoning_count} | chat queue rejections {bot.queue_rejections}\n"
+            f"Inference admitted {ai._admitted if ai else 0} | Ollama queue rejections {ai.queue_rejections if ai else 0} | last generation {ai.last_rate if ai else 0:.2f} tok/s\n"
             f"Inference completions {ai.completed if ai else 0}, recorded failures {ai.failures if ai else 0}\n"
+            f"Last prompt/output tokens {ai.last_prompt_tokens if ai else 0}/{ai.last_output_tokens if ai else 0} | last latency {ai.last_latency if ai else 0:.1f}s\n"
             f"Deep reviews {bot.checks}, deferred {bot.deep_deferred}, incomplete {bot.check_failures} | Media completed {bot.media.completed}, failed {bot.media.failed}\n"
             f"Voice {media_enabled('DAVE_VOICE')} | TTS {media_enabled('DAVE_TTS')} | Vision {bool(os.getenv('DAVE_VISION_MODEL', '').strip())} | Media busy {bot.media.lock.locked()}\n"
             f"Research lookups {bot.research.lookups}, cached {bot.research.cache_hits} | "
@@ -1558,8 +1622,7 @@ async def health_command(interaction: discord.Interaction):
 async def botstatus(interaction: discord.Interaction):
 
     await interaction.response.send_message(
-        f"Dodgy Dave 5.2.1 is online. "
-        f"AI endpoint: `{OLLAMA_URL}` | "
+        f"Dodgy Dave {DAVE_VERSION} is online. "
         f"Model: `{OLLAMA_MODEL}` | "
         f"Context: {INFERENCE_SETTINGS.context} tokens | "
         f"Timeout: {INFERENCE_SETTINGS.timeout}s | "

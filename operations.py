@@ -11,6 +11,8 @@ from contextlib import closing
 from aiohttp import web
 from adaptive import available_mib
 
+DAVE_VERSION = "5.3.0"
+
 def backup_database(path, retain=3):
     path=Path(path)
     directory=path.parent/"backups"
@@ -52,12 +54,17 @@ class AdminDashboard:
 
     def snapshot(self):
         b=self.bot; ai=b.ai
-        return {"version":"5.1.2","uptime_seconds":int(time.monotonic()-b.started_at),
+        return {"version":DAVE_VERSION,"uptime_seconds":int(time.monotonic()-b.started_at),
                 "available_memory_mib":available_mib(),"host_load_1m":round(os.getloadavg()[0],2) if hasattr(os,"getloadavg") else None,"chat_replies":b.chat_replies,
                 "chat_errors":b.chat_errors,"deep_reviews":b.checks,
+                "verified_local_answers":getattr(b,"local_reasoning_count",0),
+                "queue_rejections":getattr(b,"queue_rejections",0),
                 "deep_review_failures":b.check_failures,"deep_deferred":b.deep_deferred,
                 "inference_active":ai._admitted if ai else 0,
                 "generation_tokens_per_second":round(ai.last_rate,2) if ai else 0,
+                "last_prompt_tokens":getattr(ai,"last_prompt_tokens",0),
+                "last_output_tokens":getattr(ai,"last_output_tokens",0),
+                "last_inference_latency_seconds":round(getattr(ai,"last_latency",0),2),
                 "media_busy":b.media.lock.locked(),"last_backup":b.last_backup,
                 "memory_default":getattr(b.memory,"auto_enroll",b.memory.automatic),
                 "text_model":ai.model if ai else "not connected",
@@ -137,3 +144,4 @@ async def minecraft_status(host,port=25565):
             writer.close()
             try:await writer.wait_closed()
             except OSError:pass
+

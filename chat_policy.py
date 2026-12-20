@@ -68,9 +68,14 @@ def revision(text):
     return bool(_REVISION.fullmatch(text))
 
 
+def continuation(text):
+    text = re.sub(r"^dave[,!: ]+\s*", "", text.strip(), flags=re.I)
+    return bool(re.fullmatch(r"(?:please\s+)?(?:continue|carry on|go on|finish (?:your |the )?answer|keep going)(?:\s+please)?[.!?]*", text, re.I))
+
+
 def followup(text):
     text = re.sub(r"^dave[,!: ]+\s*", "", text.strip(), flags=re.I)
-    return bool(_FOLLOWUP.search(text) or _CORRECTION.search(text) or revision(text) or referential_followup(text)
+    return bool(_FOLLOWUP.search(text) or _CORRECTION.search(text) or revision(text) or continuation(text) or referential_followup(text)
                 or re.search(r"\b(?:of them|of those|of it|left now|have (?:i|we) got left|(?:do i|do we) have left|previous (?:answer|question|message|calculation)|original question|your (?:last|earlier) (?:answer|reply)|recalculate|correct your answer)\b", text, re.I))
 
 
