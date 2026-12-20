@@ -6,6 +6,7 @@ from contextlib import suppress
 import discord
 from media import MediaError, MAX_IMAGE, SpeakerCapture, prepare_image, recognise, british_wav, enabled
 from ollama_client import InferenceError
+from adaptive import available_mib
 from chat_policy import SYSTEM_PROMPT
 from calculator import chat_calculation
 from companion import utility
@@ -15,6 +16,10 @@ from personality import PersonalitySettings, tone_instruction
 def register(bot, ask, identity, channel_id):
     def allowed(interaction):
         return bool(interaction.guild and (not channel_id or interaction.channel_id == channel_id))
+    def resource_check():
+        available=available_mib()
+        if available is None or available < max(512,int(os.getenv("DAVE_MEDIA_MIN_AVAILABLE_MIB","2048"))):
+            raise MediaError("The NAS is low on memory; media is temporarily paused.")
     def voice_channel(interaction):
         return getattr(getattr(interaction.user, "voice", None), "channel", None)
     async def connect(interaction, cls=None):
@@ -50,6 +55,7 @@ def register(bot, ask, identity, channel_id):
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             async with bot.media.session():
+                resource_check()
                 raw = await asyncio.wait_for(image.read(), 15)
                 encoded = await asyncio.to_thread(prepare_image, raw)
                 reply = await bot.ai.describe_image(bot.session, model, encoded, question)
@@ -90,6 +96,7 @@ def register(bot, ask, identity, channel_id):
         try:
             async with bot.media.session():
                 try:
+                    resource_check()
                     from discord.ext import voice_recv
                     path = os.getenv("DAVE_WHISPER_MODEL", "")
                     if not os.path.isdir(path):

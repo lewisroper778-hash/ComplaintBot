@@ -9,6 +9,9 @@ import re
 from contextlib import suppress
 from collections import defaultdict, OrderedDict
 
+from adaptive import deep_requested, deep_allowed, safe_memory, group_context, available_mib
+from operations import AdminDashboard, backup_database, minecraft_status
+from party51 import Party
 from intelligence import SpontaneousBanter, check_requested, checked_answer
 from media import MediaGate, enabled as media_enabled
 from media_commands import register as register_media
@@ -129,9 +132,14 @@ class DodgyDaveBot(commands.Bot):
         self.spontaneous = SpontaneousBanter()
         self.checks = 0
         self.check_failures = 0
+        self.deep_deferred = 0
+        self.party = Party()
+        self.backup_task = None
+        self.dashboard = None
+        self.last_backup = None
 
         # Conversations persist on disk, isolated by channel and user.
-        self.memory = ConversationMemory(MEMORY_DB_PATH)
+        self.memory = ConversationMemory(MEMORY_DB_PATH, automatic=True, auto_enroll=os.getenv("DAVE_AUTO_PROFILE","true").lower()=="true")
 
         # Prevent overlapping AI requests for the same user.
         self.user_locks = defaultdict(asyncio.Lock)
@@ -145,7 +153,7 @@ class DodgyDaveBot(commands.Bot):
             timeout=aiohttp.ClientTimeout(total=INFERENCE_SETTINGS.timeout)
         )
         self.ai = OllamaClient(OLLAMA_URL, OLLAMA_MODEL, INFERENCE_SETTINGS)
-        log.info("Dave 5.0.0: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
+        log.info("Dave 5.1.0: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
                  OLLAMA_MODEL, INFERENCE_SETTINGS.context, INFERENCE_SETTINGS.concurrency,
                  INFERENCE_SETTINGS.timeout, INFERENCE_SETTINGS.gpu_layers, INFERENCE_SETTINGS.threads,
                  INFERENCE_SETTINGS.keep_alive)
@@ -161,8 +169,27 @@ class DodgyDaveBot(commands.Bot):
             await self.tree.sync()
             log.info("Synced global slash commands")
         self.reminder_task = asyncio.create_task(self.reminder_loop())
+        if os.getenv("DAVE_BACKUPS","true").lower()=="true":
+            self.backup_task = asyncio.create_task(self.backup_loop())
+        token=os.getenv("DAVE_DASHBOARD_TOKEN","")
+        if token:
+            try:
+                self.dashboard=AdminDashboard(self,token,int(os.getenv("DAVE_DASHBOARD_PORT","8099")))
+                await self.dashboard.start()
+            except Exception:
+                log.error("Local dashboard unavailable; check configuration")
+                if self.dashboard: await self.dashboard.close()
+                self.dashboard=None
         if PRELOAD_MODEL and INFERENCE_SETTINGS.keep_alive_api != 0:
             self.preload_task = asyncio.create_task(self.warm_model())
+
+    async def backup_loop(self):
+        while not self.is_closed():
+            try:
+                self.last_backup=await asyncio.to_thread(backup_database,self.memory.path)
+            except Exception:
+                log.warning("Memory backup failed; database unchanged")
+            await asyncio.sleep(86400)
 
     async def warm_model(self):
         # Ollama may start a little later than Discord after a NAS reboot.
@@ -205,6 +232,12 @@ class DodgyDaveBot(commands.Bot):
                 await asyncio.to_thread(self.memory.finish_reminder, reminder_id, success)
 
     async def close(self):
+        if self.backup_task:
+            self.backup_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self.backup_task
+        if self.dashboard:
+            await self.dashboard.close()
         if self.preload_task:
             self.preload_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -329,6 +362,13 @@ class DodgyDaveBot(commands.Bot):
                     log.warning("Explicit mention could not be delivered")
                 return
 
+            if await asyncio.to_thread(self.memory.needs_notice,user_key):
+                try:
+                    await message.reply("I'll remember ordinary preferences and non-sensitive chat in this channel. Use /profile enabled:false to stop, /memories to inspect, or /forget to delete. Voice and images require separate consent.",
+                                        mention_author=False,allowed_mentions=discord.AllowedMentions.none())
+                    await asyncio.to_thread(self.memory.enroll_after_notice,user_key)
+                except discord.HTTPException:
+                    log.warning("Memory notice not delivered; auto-enrollment skipped")
             preview = None
             delivery_limit = MESSAGE_CHARS
 
@@ -366,19 +406,25 @@ class DodgyDaveBot(commands.Bot):
                     reply = self.research_presentation.sources(user_key)
                 if reply is None:
                     reply = self.group_quiz.respond(user_key, message.author.display_name, content)
+                    if reply and reply.startswith("Correct, "):
+                        await asyncio.to_thread(self.memory.quiz_point,user_key,message.author.display_name)
+                if reply is None:
+                    reply = self.party.respond(user_key,content)
                 reply = reply or chat_calculation(content) or utility(content) or local_reasoning(content)
                 if reply is None:
                     policy = chat_policy(content)
                     knowledge = local_knowledge_topic(content) if policy.intent == "factual" else None
                     reference = self.own_reply_context(message, user_key)
+                    if self.memory.automatic and (self.memory.opted_out(user_key) or not safe_memory(reference)):
+                        reference = ""
                     recent = await asyncio.to_thread(self.memory.recent, user_key, 20 if INSTANT_BANTER and (instant_intent(content) or joke_request(content)) else 4)
                     prior_user = [m["content"] for m in recent if m["role"] == "user"]
                     enabled = await asyncio.to_thread(self.memory.profile_enabled, user_key)
                     profile = await asyncio.to_thread(self.memory.facts, user_key) if enabled else {}
-                    fact = extract_fact(content)
+                    fact = extract_fact(content) if safe_memory(content) or not self.memory.automatic else None
                     request = memory_request(content)
                     corrected_fact = corrected_preference(content, prior_user[-1], profile) if enabled and prior_user else None
-                    if corrected_fact and not serious_context(content, prior_user):
+                    if corrected_fact and (not self.memory.automatic or safe_memory(corrected_fact[1])) and not serious_context(content, prior_user):
                         saved = await asyncio.to_thread(self.memory.remember, user_key, *corrected_fact)
                         if saved:
                             reply = f"Got it — I've corrected your saved {corrected_fact[0].replace('_', ' ')}."
@@ -457,7 +503,10 @@ class DodgyDaveBot(commands.Bot):
                         tone_intent = "factual" if factual else policy.intent
                         decision = banter_decision(content, profile, prior_user, tone_intent)
                         recap = await asyncio.to_thread(self.memory.summary, user_key, content) if enabled and policy.use_history and not factual else []
-                        recap = [item for item in recap if not extract_fact(item)]
+                        recap = [item for item in recap if not extract_fact(item) and (not self.memory.automatic or safe_memory(item))]
+                        if enabled and policy.use_history and not factual and self.memory.automatic:
+                            older = await asyncio.to_thread(self.memory.semantic_topics,user_key,content)
+                            recap = list(dict.fromkeys(recap + older))[:4]
                         history, user_context = [], []
                         if policy.use_history and not (reference and followup(content)):
                             history, user_context = await asyncio.to_thread(
@@ -511,6 +560,7 @@ class DodgyDaveBot(commands.Bot):
                                             and not reference and recent and recent[-1]["role"] == "assistant" else ""),
                                         "relevant_user_saved_events": episodes,
                                         "uk_local_time": local_now().strftime("%Y-%m-%d %H:%M %Z"),
+                                        "participants": group_context(message),
                                         "conversation": "Discord group chat. Dave is the assistant; display_name and profile belong to the current speaker, not Dave. Respond to this speaker only. Never assume others consent to roasting or reveal their private history."}
                         def encode_context():
                             data = context_data
@@ -549,17 +599,24 @@ class DodgyDaveBot(commands.Bot):
                         async with message.channel.typing():
                             temperature = route_temperature(OLLAMA_MODEL, policy.temperature,
                                                             decision.mode, tone_intent)
-                            checking = check_requested(content, policy.intent, media_enabled("DAVE_AUTO_CHECK"))
+                            requested = deep_requested(content,policy.intent) or check_requested(content,policy.intent)
+                            checking = requested and deep_allowed(self.ai)
+                            if requested and not checking:
+                                self.deep_deferred += 1
+                            if checking:
+                                budget = min(budget, 480)
                             reply = await ask_live(messages, temperature,
                                                    min(budget, MAX_GENERATION_TOKENS),
                                                    show_progress if STREAM_REPLIES and not checking else None)
-                            if checking:
+                            if checking and deep_allowed(self.ai) and len(reply)<=1800:
                                 try:
                                     reply = await checked_answer(ask_ollama, messages, reply)
                                     self.checks += 1
                                 except InferenceError:
                                     self.check_failures += 1
                                     reply += "\n(I couldn't complete the extra review.)"
+                            elif checking:
+                                self.deep_deferred += 1
                 else:
                     log.info("Chat route=%s (no inference)", "boundary_ack" if boundary_reply else "local_utility")
                 await self.deliver(message, user_key, reply, preview, delivery_limit)
@@ -844,7 +901,7 @@ async def profile_command(interaction: discord.Interaction, enabled: bool):
     await interaction.followup.send(
         "Personal memory enabled here. Use /remember or tell me a simple preference. "
         "Relevant facts may appear in my public replies. Use /memories and /episodes to inspect, /profile false to disable. /episode saves an important event."
-        if enabled else "Profile disabled and facts/events deleted here. Use /forget to also delete chat history.",
+        if enabled else "Profile disabled and facts/events deleted here. New memory is disabled; use /forget to delete old history and /profile true to re-enable.",
         ephemeral=True)
 
 
@@ -1011,6 +1068,27 @@ async def spontaneous_command(interaction: discord.Interaction, enabled: bool):
     await interaction.response.send_message("Occasional gaming banter enabled until restart." if active else
         "Spontaneous banter disabled for you (requires server opt-in and address-only mode).", ephemeral=True)
 
+@bot.tree.command(name="minecraft", description="Read-only status of the configured Minecraft Java server.")
+async def minecraft_command(interaction: discord.Interaction):
+    host=os.getenv("DAVE_MINECRAFT_HOST","")
+    if not host:
+        await interaction.response.send_message("Minecraft status is not configured.",ephemeral=True)
+        return
+    await interaction.response.defer(ephemeral=True,thinking=True)
+    try:
+        online,maximum=await minecraft_status(host,int(os.getenv("DAVE_MINECRAFT_PORT","25565")))
+        answer=f"Minecraft is online: {online}/{maximum} players."
+    except Exception:
+        answer="Minecraft status unavailable. Ask an admin to check the configured server."
+    await interaction.followup.send(answer,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+
+@bot.tree.command(name="quiz_scores", description="Show persistent group quiz scores for this channel.")
+async def quiz_scores(interaction: discord.Interaction):
+    await interaction.response.defer(ephemeral=True,thinking=True)
+    rows=await asyncio.to_thread(bot.memory.quiz_leaderboard,interaction.channel_id)
+    answer="\n".join(f"{discord.utils.escape_markdown(name)}: {points} points" + (" 🏆" if points>=10 else "") for name,points in rows) or "No scores yet."
+    await interaction.followup.send(answer,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
+
 register_media(bot, ask_ollama, IDENTITY, COMPLAINT_CHANNEL_ID)
 
 @bot.tree.command(name="health", description="View non-sensitive bot performance and uptime.")
@@ -1018,12 +1096,12 @@ async def health_command(interaction: discord.Interaction):
     ai = bot.ai
     uptime = int(time.monotonic() - bot.started_at)
     rss_mib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
-    text = (f"Dave 5.0.0 | uptime {uptime//3600}h {(uptime%3600)//60}m\n"
+    text = (f"Dave 5.1.0 | uptime {uptime//3600}h {(uptime%3600)//60}m\n"
             f"Bot peak resident RAM {rss_mib:.1f} MiB (excludes Ollama) | "
             f"Chat replies {bot.chat_replies}, errors {bot.chat_errors}\n"
             f"Inference admitted {ai._admitted if ai else 0} | last generation {ai.last_rate if ai else 0:.2f} tok/s\n"
             f"Inference completions {ai.completed if ai else 0}, recorded failures {ai.failures if ai else 0}\n"
-            f"Self-reviews {bot.checks}, incomplete {bot.check_failures} | Media completed {bot.media.completed}, failed {bot.media.failed}\n"
+            f"Deep reviews {bot.checks}, deferred {bot.deep_deferred}, incomplete {bot.check_failures} | Media completed {bot.media.completed}, failed {bot.media.failed}\n"
             f"Voice {media_enabled('DAVE_VOICE')} | TTS {media_enabled('DAVE_TTS')} | Vision {bool(os.getenv('DAVE_VISION_MODEL', '').strip())} | Media busy {bot.media.lock.locked()}\n"
             f"Research lookups {bot.research.lookups}, cached {bot.research.cache_hits} | "
             f"Reminder worker {'running' if bot.reminder_task and not bot.reminder_task.done() else 'stopped'}")
@@ -1041,7 +1119,7 @@ async def health_command(interaction: discord.Interaction):
 async def botstatus(interaction: discord.Interaction):
 
     await interaction.response.send_message(
-        f"Dodgy Dave 5.0.0 is online. "
+        f"Dodgy Dave 5.1.0 is online. "
         f"AI endpoint: `{OLLAMA_URL}` | "
         f"Model: `{OLLAMA_MODEL}` | "
         f"Context: {INFERENCE_SETTINGS.context} tokens | "
@@ -1051,7 +1129,7 @@ async def botstatus(interaction: discord.Interaction):
         f"Keep-alive: {INFERENCE_SETTINGS.keep_alive} | "
         f"Research: {RESEARCH_SETTINGS.mode} | Wikipedia: {RESEARCH_SETTINGS.wikipedia} | "
         f"Web search: {bool(RESEARCH_SETTINGS.brave_key)} | "
-        f"Streaming: {STREAM_REPLIES and supports_preview(OLLAMA_MODEL)} | Instant banter: {INSTANT_BANTER} | Personal profiles: opt-in",
+        f"Streaming: {STREAM_REPLIES and supports_preview(OLLAMA_MODEL)} | Instant banter: {INSTANT_BANTER} | Personal profiles: notice + opt-out; Intelligent / Deep Thinking",
         ephemeral=True
     )
 
