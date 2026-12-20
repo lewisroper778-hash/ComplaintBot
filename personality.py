@@ -341,7 +341,7 @@ def relevant_running_joke(text, profile, decision):
 def reply_context(owner, author, bot_id, key, text):
     """Use only the caller's own messages or bot replies tracked to that caller."""
     if author == key[1] or (author == bot_id and owner == key):
-        return text[:400]
+        return text[:1200]
     return ""  # other members' text and bot replies may contain private profile data
 
 
@@ -371,3 +371,4 @@ def entertainment_style(text, profile, settings, recent=(), intent="chat", recen
     return (f"Prefer {style} if it fits. Switch styles and avoid repeated openings, phrases or punchlines. "
             "If asked for fiction, keep it obviously fictional. Use any relevant recalled events as context, "
             "not invented shared experiences." + extra)
+
