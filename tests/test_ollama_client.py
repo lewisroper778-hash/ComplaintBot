@@ -102,7 +102,7 @@ class ClientTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("prompt_tokens=50", output)
         self.assertNotIn("private reply", output)
         self.assertEqual(session.requests[0][1]["options"]["temperature"], 0)
-        self.assertEqual(session.requests[0][1]["keep_alive"], "0")
+        self.assertEqual(session.requests[0][1]["keep_alive"], 0)
 
     async def test_errors_are_classified_and_slot_released(self):
         client = OllamaClient("url", "model", InferenceSettings())
