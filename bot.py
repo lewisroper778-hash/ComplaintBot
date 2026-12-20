@@ -53,7 +53,7 @@ OLLAMA_URL = os.getenv(
 
 OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "nemotron-3.5-bolt:e2b")
 INFERENCE_SETTINGS = InferenceSettings.from_env(OLLAMA_MODEL)
-PRELOAD_MODEL = os.getenv("OLLAMA_PRELOAD", "true" if INFERENCE_SETTINGS.keep_alive == "-1" else "false").strip().lower() == "true"
+PRELOAD_MODEL = os.getenv("OLLAMA_PRELOAD", "true" if INFERENCE_SETTINGS.indefinite else "false").strip().lower() == "true"
 RESEARCH_SETTINGS = ResearchSettings.from_env()
 
 GUILD_ID = int(os.getenv("GUILD_ID", "0") or 0)
@@ -135,7 +135,7 @@ class DodgyDaveBot(commands.Bot):
             timeout=aiohttp.ClientTimeout(total=INFERENCE_SETTINGS.timeout)
         )
         self.ai = OllamaClient(OLLAMA_URL, OLLAMA_MODEL, INFERENCE_SETTINGS)
-        log.info("Dave 4.4.0: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
+        log.info("Dave 4.4.1: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
                  OLLAMA_MODEL, INFERENCE_SETTINGS.context, INFERENCE_SETTINGS.concurrency,
                  INFERENCE_SETTINGS.timeout, INFERENCE_SETTINGS.gpu_layers, INFERENCE_SETTINGS.threads,
                  INFERENCE_SETTINGS.keep_alive)
@@ -151,7 +151,7 @@ class DodgyDaveBot(commands.Bot):
             await self.tree.sync()
             log.info("Synced global slash commands")
         self.reminder_task = asyncio.create_task(self.reminder_loop())
-        if PRELOAD_MODEL and INFERENCE_SETTINGS.keep_alive != "0":
+        if PRELOAD_MODEL and INFERENCE_SETTINGS.keep_alive_api != 0:
             self.preload_task = asyncio.create_task(self.warm_model())
 
     async def warm_model(self):
@@ -943,7 +943,7 @@ async def health_command(interaction: discord.Interaction):
     ai = bot.ai
     uptime = int(time.monotonic() - bot.started_at)
     rss_mib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
-    text = (f"Dave 4.4.0 | uptime {uptime//3600}h {(uptime%3600)//60}m\n"
+    text = (f"Dave 4.4.1 | uptime {uptime//3600}h {(uptime%3600)//60}m\n"
             f"Bot peak resident RAM {rss_mib:.1f} MiB (excludes Ollama) | "
             f"Chat replies {bot.chat_replies}, errors {bot.chat_errors}\n"
             f"Inference admitted {ai._admitted if ai else 0} | last generation {ai.last_rate if ai else 0:.2f} tok/s\n"
@@ -964,7 +964,7 @@ async def health_command(interaction: discord.Interaction):
 async def botstatus(interaction: discord.Interaction):
 
     await interaction.response.send_message(
-        f"Dodgy Dave 4.4.0 is online. "
+        f"Dodgy Dave 4.4.1 is online. "
         f"AI endpoint: `{OLLAMA_URL}` | "
         f"Model: `{OLLAMA_MODEL}` | "
         f"Context: {INFERENCE_SETTINGS.context} tokens | "
