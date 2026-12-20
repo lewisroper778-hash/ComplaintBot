@@ -755,3 +755,43 @@ async def research_response(client, session, question, ask, context, limit):
     if rendered is None and isinstance(answer, str) and not answer.lstrip().startswith(("{", "[", "```")):
         rendered = answer
     return grounded_reply(rendered, evidence, limit, query)
+
+def wants_source_links(question):
+    return bool(re.search(r"\b(?:with (?:sources?|citations?|links?|references?)|(?:include|show|give|cite|list) (?:me )?(?:the |your )?(?:sources?|citations?|links?|references?))\b", question, re.I))
+
+
+def source_followup(question):
+    value = re.sub(r"^dave[,!: ]+\s*", "", question.strip(), flags=re.I).rstrip(".!?").strip()
+    return bool(re.fullmatch(r"(?:sources?|citations?|references?|show (?:me )?(?:the |your )?sources|where did you get that(?: from)?|what are your sources|cite (?:that|your sources)|links? (?:please|for that))", value, re.I))
+
+
+class ResearchPresentation:
+    """Short-lived source receipts only; no cross-user lookup or external requests."""
+    def __init__(self, capacity=128, ttl=1800, clock=time.monotonic):
+        self.entries = OrderedDict()
+        self.capacity, self.ttl, self.clock = capacity, ttl, clock
+
+    def clear(self, key):
+        self.entries.pop(key, None)
+
+    def present(self, key, answer, *, include_sources=False):
+        self.clear(key)
+        if not isinstance(answer, str):
+            return UNAVAILABLE
+        body, separator, suffix = answer.rpartition("\n\nSources:\n")
+        if not separator or not suffix or not all(re.fullmatch(r"\[\d+\] [^\n<>]+: <https://[^<>\s]+>", line) for line in suffix.splitlines()):
+            return answer
+        self.entries[key] = (self.clock(), suffix)
+        self.entries.move_to_end(key)
+        while len(self.entries) > self.capacity:
+            self.entries.popitem(last=False)
+        if include_sources:
+            return answer
+        return re.sub(r"\s*\[\d+(?:\s*,\s*\d+)*\]", "", body).strip()
+
+    def sources(self, key):
+        entry = self.entries.get(key)
+        if not entry or self.clock() - entry[0] >= self.ttl:
+            self.clear(key)
+            return "I don't have a recent research answer for you here. Ask me to research a question with sources."
+        return "Sources from your last research answer:\n" + entry[1]
