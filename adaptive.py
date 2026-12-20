@@ -52,7 +52,13 @@ def deep_requested(text,intent):
                 or intent in {"reasoning","technical"} or (intent=="math" and len(text)>60))
 
 def deep_allowed(ai, available=None):
-    if available is None: available=available_mib()
+    if available is None:
+        available=available_mib()
+        try:
+            if os.getloadavg()[0] > float(os.getenv("DAVE_DEEP_MAX_LOAD","8")):
+                return False
+        except (OSError,AttributeError,ValueError):
+            return False
     threshold=max(256,int(os.getenv("DAVE_DEEP_MIN_AVAILABLE_MIB","1536")))
     return bool(ai is not None and ai._admitted==0 and (available is not None and available>=threshold))
 

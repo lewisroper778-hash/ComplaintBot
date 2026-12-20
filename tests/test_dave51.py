@@ -114,3 +114,38 @@ class Operations51(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await minecraft_status("127.0.0.1",server.sockets[0].getsockname()[1]),(2,20))
         finally:
             server.close();await server.wait_closed()
+
+class Bot51(unittest.IsolatedAsyncioTestCase):
+    async def test_notice_and_durable_optout(self):
+        from contextlib import asynccontextmanager
+        import bot
+        @asynccontextmanager
+        async def typing():yield
+        with tempfile.TemporaryDirectory() as d:
+            b=bot.DodgyDaveBot()
+            b.memory=ConversationMemory(Path(d)/"m.db",automatic=True)
+            b.memory.initialize()
+            b.deliver=AsyncMock()
+            b.process_commands=AsyncMock()
+            message=SimpleNamespace(author=SimpleNamespace(id=22,bot=False,display_name="Lew"),
+                channel=SimpleNamespace(id=11,typing=typing),webhook_id=None,
+                reference=None,reply=AsyncMock(),content="Dave my favourite plane is A321")
+            with patch.object(bot,"COMPLAINT_CHANNEL_ID",11),patch.object(bot,"COOLDOWN_SECONDS",0):
+                await b.on_message(message)
+                self.assertIn("remember ordinary preferences",message.reply.call_args.args[0])
+                self.assertEqual(b.memory.facts((11,22))["favourite_aircraft"],"A321")
+                message.reply.reset_mock()
+                b.memory.set_profile((11,22),False)
+                message.content="Dave my favourite plane is B777"
+                await b.on_message(message)
+                self.assertFalse(b.memory.profile_enabled((11,22)))
+                message.reply.assert_not_awaited()
+                self.assertEqual(b.memory.facts((11,22)),{})
+    async def test_banter_choice_restart(self):
+        with tempfile.TemporaryDirectory() as d:
+            path=Path(d)/"m.db";m=ConversationMemory(path,automatic=True);m.initialize()
+            k=(1,2);m.set_spontaneous(k,True)
+            m=ConversationMemory(path,automatic=True);m.initialize()
+            self.assertTrue(m.spontaneous_enabled(k))
+            m.set_profile(k,False)
+            self.assertFalse(m.spontaneous_enabled(k))

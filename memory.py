@@ -73,6 +73,9 @@ class ConversationMemory:
             conn.execute("""CREATE TABLE IF NOT EXISTS memory_choices (
                 channel_id TEXT NOT NULL, user_id TEXT NOT NULL, enabled INTEGER NOT NULL,
                 PRIMARY KEY(channel_id,user_id))""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS banter_choices (
+                channel_id TEXT NOT NULL,user_id TEXT NOT NULL,
+                PRIMARY KEY(channel_id,user_id))""")
             conn.execute("""CREATE TABLE IF NOT EXISTS quiz_totals (
                 channel_id TEXT NOT NULL, user_id TEXT NOT NULL, label TEXT NOT NULL,
                 points INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(channel_id,user_id))""")
@@ -127,6 +130,8 @@ class ConversationMemory:
                 (*map(str,key), topic.strip().casefold())).rowcount)
 
     def last_seen(self, key):
+        if self.automatic and self.opted_out(key):
+            return None
         with closing(self._connect()) as conn:
             return conn.execute("SELECT MAX(strftime('%s',created_at)) FROM conversation_turns WHERE channel_id=? AND user_id=?",
                                 tuple(map(str,key))).fetchone()[0]
@@ -197,6 +202,18 @@ class ConversationMemory:
             return bool(conn.execute("SELECT 1 FROM memory_choices WHERE channel_id=? AND user_id=? AND enabled=0",
                                      tuple(map(str,key))).fetchone())
 
+    def spontaneous_enabled(self,key):
+        with closing(self._connect()) as conn:
+            return bool(conn.execute("SELECT 1 FROM banter_choices WHERE channel_id=? AND user_id=?",
+                                     tuple(map(str,key))).fetchone())
+
+    def set_spontaneous(self,key,enabled):
+        with closing(self._connect()) as conn, conn:
+            if enabled:
+                conn.execute("INSERT OR IGNORE INTO banter_choices VALUES (?,?)",tuple(map(str,key)))
+            else:
+                conn.execute("DELETE FROM banter_choices WHERE channel_id=? AND user_id=?",tuple(map(str,key)))
+
     def quiz_point(self,key,label):
         if self.opted_out(key) or (self.automatic and not self.profile_enabled(key)):
             return
@@ -245,6 +262,7 @@ class ConversationMemory:
             else:
                 conn.execute("INSERT OR REPLACE INTO memory_choices VALUES (?,?,0)", scope)
                 conn.execute("DELETE FROM quiz_totals WHERE channel_id=? AND user_id=?",scope)
+                conn.execute("DELETE FROM banter_choices WHERE channel_id=? AND user_id=?",scope)
                 conn.execute("DELETE FROM companion_episodes WHERE channel_id=? AND user_id=?", scope)
                 conn.execute("DELETE FROM personal_facts WHERE channel_id=? AND user_id=?", scope)
                 conn.execute("DELETE FROM personal_profiles WHERE channel_id=? AND user_id=?", scope)
@@ -440,6 +458,7 @@ class ConversationMemory:
             if self.automatic:
                 conn.execute("INSERT OR REPLACE INTO memory_choices VALUES (?,?,0)",scope)
             conn.execute("DELETE FROM quiz_totals WHERE channel_id=? AND user_id=?",scope)
+            conn.execute("DELETE FROM banter_choices WHERE channel_id=? AND user_id=?",scope)
             conn.execute("DELETE FROM companion_episodes WHERE channel_id=? AND user_id=?", scope)
             conn.execute("DELETE FROM companion_reminders WHERE channel_id=? AND user_id=?", scope)
             conn.execute("DELETE FROM personal_facts WHERE channel_id=? AND user_id=?", scope)

@@ -49,7 +49,7 @@ channel/member; /forget or /profile false removes personal totals. Games include
 rather, Dave gaming challenge, Dave start mystery, Dave mystery reveal and Dave conversation starter.
 Mysteries and challenges are small authored pools, not full generated campaigns. Existing multiplayer
 quiz remains, and a trophy appears at ten points. Existing spontaneous banter stays separate and opt-in,
-expires with restart; no background unsolicited DM. Minecraft /minecraft reports only Java server
+persists across restart and is revoked by stop-banter, /profile false or /forget; no background unsolicited DM. Minecraft /minecraft reports only Java server
 online/max player counts using read-only status handshake. Configure DAVE_MINECRAFT_HOST and
 DAVE_MINECRAFT_PORT; no player identities, no chat bridge, no RCON or command execution.
 
@@ -58,7 +58,7 @@ DAVE_MINECRAFT_PORT; no player identities, no chat bridge, no RCON or command ex
 DAVE_DASHBOARD_TOKEN: unset disables. Set a cryptographically random token of at least 32 characters.
 Dashboard binds **127.0.0.1 inside the bot container**, port DAVE_DASHBOARD_PORT=8099, Basic Auth
 username dave and token as password. GET / and /health report aggregate performance, memory headroom,
-review/defer counters, media busy flag, backup status and default memory setting. No personal data,
+review/defer counters, host load, media busy flag, backup status and enabled-feature settings. No personal data,
 tokens, raw logs or mutation endpoints; configuration still managed by TrueNAS app settings. Access
 with a local authenticated tunnel or inspect locally inside the container, not public port forwarding.
 The full interactive admin/settings panel, live logs, UI backup restore and version management are
@@ -70,7 +70,7 @@ expose publicly or bind to LAN. Use an authenticated TLS tunnel if adding browse
 i7-6700, 12 GB physical, Minecraft concurrently: retain OLLAMA_MODEL=nemotron-3.5-bolt:e2b,
 OLLAMA_NUM_CTX=2048, OLLAMA_NUM_THREADS=4, OLLAMA_GPU_LAYERS=0, OLLAMA_CONCURRENCY=1,
 OLLAMA_KEEP_ALIVE=-1, OLLAMA_PRELOAD=true. Server OLLAMA_NUM_PARALLEL=1 and MAX_LOADED_MODELS=1.
-DAVE_DEEP_MIN_AVAILABLE_MIB=1536, DAVE_MEDIA_MIN_AVAILABLE_MIB=2048. Headroom uses the smaller
+DAVE_DEEP_MIN_AVAILABLE_MIB=1536, DAVE_DEEP_MAX_LOAD=8 (one-minute load average), DAVE_MEDIA_MIN_AVAILABLE_MIB=2048. Headroom uses the smaller
 of host MemAvailable and cgroup v2 available where measurable; it is a snapshot, not a reservation.
 Heavy media pauses if below threshold. Keep voice, TTS and vision disabled until tested individually.
 See DAVE5.md for speech/vision setup and limitations. No storage/swap/OS changes. The existing

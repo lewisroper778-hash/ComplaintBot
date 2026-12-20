@@ -53,13 +53,18 @@ class AdminDashboard:
     def snapshot(self):
         b=self.bot; ai=b.ai
         return {"version":"5.1.0","uptime_seconds":int(time.monotonic()-b.started_at),
-                "available_memory_mib":available_mib(),"chat_replies":b.chat_replies,
+                "available_memory_mib":available_mib(),"host_load_1m":round(os.getloadavg()[0],2) if hasattr(os,"getloadavg") else None,"chat_replies":b.chat_replies,
                 "chat_errors":b.chat_errors,"deep_reviews":b.checks,
                 "deep_review_failures":b.check_failures,"deep_deferred":b.deep_deferred,
                 "inference_active":ai._admitted if ai else 0,
                 "generation_tokens_per_second":round(ai.last_rate,2) if ai else 0,
                 "media_busy":b.media.lock.locked(),"last_backup":b.last_backup,
-                "memory_default":getattr(b.memory,"auto_enroll",b.memory.automatic)}
+                "memory_default":getattr(b.memory,"auto_enroll",b.memory.automatic),
+                "text_model":ai.model if ai else "not connected",
+                "voice_enabled":os.getenv("DAVE_VOICE","false")=="true",
+                "tts_enabled":os.getenv("DAVE_TTS","false")=="true",
+                "vision_enabled":bool(os.getenv("DAVE_VISION_MODEL")),
+                "minecraft_configured":bool(os.getenv("DAVE_MINECRAFT_HOST"))}
 
     async def handle(self,request):
         if not self.authorised(request):

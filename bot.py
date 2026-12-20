@@ -311,7 +311,12 @@ class DodgyDaveBot(commands.Bot):
             tagged = bool(bot_id and re.match(rf"^<@!?{bot_id}>", content))
             if not (named or tagged or reply_to_dave):
                 if media_enabled("DAVE_SPONTANEOUS"):
-                    banter = self.spontaneous.respond((message.channel.id, message.author.id), content)
+                    key=(message.channel.id,message.author.id)
+                    if stop_banter_reply(content):
+                        await asyncio.to_thread(self.memory.set_spontaneous,key,False)
+                    consent=await asyncio.to_thread(self.memory.spontaneous_enabled,key)
+                    self.spontaneous.set(key,consent)
+                    banter = self.spontaneous.respond(key, content)
                     if banter:
                         await message.reply(banter, mention_author=False, allowed_mentions=discord.AllowedMentions.none())
                 await self.process_commands(message)
@@ -334,6 +339,7 @@ class DodgyDaveBot(commands.Bot):
         boundary_reply = stop_banter_reply(content)
         if boundary_reply:
             self.spontaneous.set(user_key, False)
+            await asyncio.to_thread(self.memory.set_spontaneous,user_key,False)
         mention_request = parse_request(content, self.user.id if self.user else 0)
         stopping_mentions = mention_request and mention_request[0] == "stop"
         if wait > 0 and boundary_reply is None and not stopping_mentions:
@@ -874,7 +880,7 @@ async def forget(interaction: discord.Interaction, confirm: bool):
             bot.spontaneous.set(key, False)
         await interaction.followup.send(
             f"Deleted {count} saved exchanges, your profile, events and reminders in this channel. "
-            "This does not delete Discord messages or NAS backups.",
+            "This also disables automatic memory here until you re-enable it. This does not delete Discord messages or NAS backups.",
             ephemeral=True
         )
     except Exception:
@@ -1065,7 +1071,8 @@ async def spontaneous_command(interaction: discord.Interaction, enabled: bool):
     key = (interaction.channel_id, interaction.user.id)
     active = enabled and ADDRESS_ONLY and media_enabled("DAVE_SPONTANEOUS")
     bot.spontaneous.set(key, active)
-    await interaction.response.send_message("Occasional gaming banter enabled until restart." if active else
+    await asyncio.to_thread(bot.memory.set_spontaneous,key,active)
+    await interaction.response.send_message("Occasional gaming banter enabled for you here. Your choice survives restart." if active else
         "Spontaneous banter disabled for you (requires server opt-in and address-only mode).", ephemeral=True)
 
 @bot.tree.command(name="minecraft", description="Read-only status of the configured Minecraft Java server.")
@@ -1097,7 +1104,7 @@ async def health_command(interaction: discord.Interaction):
     uptime = int(time.monotonic() - bot.started_at)
     rss_mib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
     text = (f"Dave 5.1.0 | uptime {uptime//3600}h {(uptime%3600)//60}m\n"
-            f"Bot peak resident RAM {rss_mib:.1f} MiB (excludes Ollama) | "
+            f"Bot peak resident RAM {rss_mib:.1f} MiB (excludes Ollama) | available headroom {available_mib()} MiB | "
             f"Chat replies {bot.chat_replies}, errors {bot.chat_errors}\n"
             f"Inference admitted {ai._admitted if ai else 0} | last generation {ai.last_rate if ai else 0:.2f} tok/s\n"
             f"Inference completions {ai.completed if ai else 0}, recorded failures {ai.failures if ai else 0}\n"
