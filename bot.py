@@ -10,6 +10,7 @@ from contextlib import suppress
 from collections import defaultdict, OrderedDict
 
 from entertainment import ConversationGames
+from mentions import ExplicitMentions, parse_request
 from instant_banter import instant_intent, instant_reply, aircraft_preference_reply, top_bottom_reply
 from companion import utility, local_now, companion_instruction, natural_reminder, natural_episode
 from calculator import CalculationError, calculate_request, chat_calculation
@@ -99,13 +100,15 @@ class DodgyDaveBot(commands.Bot):
 
         super().__init__(
             command_prefix="!",
-            intents=intents
+            intents=intents,
+            allowed_mentions=discord.AllowedMentions.none()
         )
 
         self.session = None
         self.ai = None
         self.research = ResearchClient(RESEARCH_SETTINGS)
         self.games = ConversationGames()
+        self.explicit_mentions = ExplicitMentions()
         self.cooldowns = {}
         self.reply_owners = OrderedDict()
         self.started_at = time.monotonic()
@@ -247,7 +250,9 @@ class DodgyDaveBot(commands.Bot):
         wait = COOLDOWN_SECONDS - (now - previous)
 
         boundary_reply = stop_banter_reply(content)
-        if wait > 0 and boundary_reply is None:
+        mention_request = parse_request(content, self.user.id if self.user else 0)
+        stopping_mentions = mention_request and mention_request[0] == "stop"
+        if wait > 0 and boundary_reply is None and not stopping_mentions:
             await self.process_commands(message)
             return
 
@@ -256,6 +261,22 @@ class DodgyDaveBot(commands.Bot):
         content = content[:MAX_INPUT_CHARS]
 
         async with self.user_locks[user_key]:
+
+            # Only this deterministic, explicit command can notify a member.
+            # Do not pass user IDs, opt-outs or ping responses into AI history.
+            if mention_request:
+                try:
+                    result = await self.explicit_mentions.respond(message, *mention_request)
+                    allowed = (discord.AllowedMentions(
+                        everyone=False, roles=False, replied_user=False,
+                        users=[discord.Object(id=result.target_id)])
+                        if result.target_id is not None else discord.AllowedMentions.none())
+                    await message.reply(result.text, mention_author=False, allowed_mentions=allowed)
+                    self.chat_replies += 1
+                except discord.HTTPException:
+                    self.chat_errors += 1
+                    log.warning("Explicit mention could not be delivered")
+                return
 
             preview = None
             delivery_limit = MESSAGE_CHARS
