@@ -394,3 +394,93 @@ class ConversationGames:
         state.touched = now
         self.games.move_to_end(key)
         return feedback
+
+@dataclass
+class GroupRound:
+    host: int
+    items: tuple
+    touched: float
+    index: int = 0
+    scores: dict = None
+    attempted: set = None
+
+    def __post_init__(self):
+        self.scores = {}
+        self.attempted = set()
+
+
+class GroupQuiz:
+    """Explicit channel game, ephemeral scores, one answer per person per round."""
+    def __init__(self, capacity=64, ttl=900, rng=None, clock=time.monotonic):
+        self.rounds = OrderedDict()
+        self.capacity, self.ttl, self.rng, self.clock = capacity, ttl, rng or random.Random(), clock
+
+    def clear(self, key):
+        channel, user = key
+        state = self.rounds.get(channel)
+        if state and state.host == user:
+            self.rounds.pop(channel, None)
+        elif state:
+            state.scores.pop(user, None)
+            state.attempted.discard(user)
+
+    def question(self, state):
+        q, options, _ = state.items[state.index]
+        return f"**Group quiz {state.index + 1}/{len(state.items)}:** {q}\n" + "\n".join(f"{letter}) {answer}" for letter, answer in zip("ABC", options)) + "\nSay Dave quiz answer A/B/C."
+
+    def leaderboard(self, state):
+        ordered = sorted(state.scores.values(), key=lambda x: -x[1])
+        return "**Group quiz scores:**\n" + ("\n".join(f"{_display(name)} — {score}" for name, score in ordered[:10]) or "No correct answers yet.")
+
+    def respond(self, key, name, text):
+        value = normalise(_party_text(text))
+        start = bool(re.fullmatch(r"(?:(?:start|host|play) (?:a )?)?(?:group|multiplayer) quiz", value))
+        action = re.fullmatch(r"(?:group )?quiz (?:answer ([abc])|(leaderboard|scores|skip|stop))", value)
+        if not start and not action:
+            return None
+        channel, user = key
+        now = self.clock()
+        for ch, item in list(self.rounds.items()):
+            if now - item.touched >= self.ttl:
+                self.rounds.pop(ch, None)
+        state = self.rounds.get(channel)
+        if start:
+            if state:
+                return "There's already a group quiz in this channel. " + self.question(state)
+            state = GroupRound(user, tuple(self.rng.sample(QUIZ, 5)), now)
+            self.rounds[channel] = state
+            while len(self.rounds) > self.capacity:
+                self.rounds.popitem(last=False)
+            return "Right, everyone can join in. First correct answer wins the round!\n" + self.question(state)
+        if not state:
+            return "No group quiz running. Say Dave start group quiz."
+        answer, control = action.groups()
+        if control in {"leaderboard","scores"}:
+            return self.leaderboard(state)
+        if control in {"skip","stop"} and user != state.host:
+            return "Only the quiz host can skip or stop this round."
+        if control == "stop":
+            self.rounds.pop(channel, None)
+            return "Group quiz stopped.\n" + self.leaderboard(state)
+        q, options, correct = state.items[state.index]
+        if answer:
+            if user in state.attempted:
+                return "You've already guessed this question. Wait for the next round."
+            if len(state.attempted) >= 100:
+                return "This round has reached its participant limit."
+            state.attempted.add(user)
+            if ord(answer)-97 != correct:
+                return "Not quite — another player can have a go."
+            label = " ".join(name.split())[:60] or "Player"
+            previous = state.scores.get(user, (label, 0))[1]
+            state.scores[user] = (label, previous + 1)
+            feedback = f"Correct, {_display(label)}! **{options[correct]}**."
+        else:
+            feedback = f"The answer was **{options[correct]}**."
+        state.index += 1
+        state.touched = now
+        state.attempted.clear()
+        if state.index >= len(state.items):
+            self.rounds.pop(channel, None)
+            return feedback + "\n" + self.leaderboard(state)
+        return feedback + "\n" + self.question(state)
