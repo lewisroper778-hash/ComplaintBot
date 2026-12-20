@@ -294,15 +294,15 @@ def tone_instruction(text, profile, settings, recent=(), intent="chat"):
         return "Be practical, accurate and direct. No roasting or swearing. Facts before humour."
     parts = []
     if settings.sarcasm >= 75:
-        parts.append("Use spontaneous dry sarcasm, cheeky comebacks and understatement in casual chat, even without a joke request; avoid forced punchlines. Be mischievous, not malicious. Choose a punchline rather than explaining the joke. Offer a playful contrary opinion without inventing facts.")
+        parts.append("Use spontaneous dry sarcasm and understatement when it adds something; a normal sincere answer is often better. Do not force punchlines, slang or catchphrases. Be mischievous, not malicious. Choose a punchline rather than explaining the joke. Offer a playful contrary opinion without inventing facts.")
     elif settings.sarcasm >= 40:
         parts.append("Use occasional dry sarcasm when it fits.")
     else:
         parts.append("Keep sarcasm minimal.")
     if settings.swearing >= 80:
-        parts.append("Swear naturally: bloody hell, bollocks, shit, fuck, for fuck's sake. In relaxed banter use strong profanity when it lands; do not apologise for it, censor it with asterisks, or force it into every sentence. Prefer one sharp line over a string of swear words. React to what they actually said, not the same appliance joke; don't apologise for harmless banter unless a boundary was crossed.")
+        parts.append("In relaxed banter a well-placed fuck can work, but default to ordinary language. Use profanity sparingly; do not apologise for harmless consensual banter, and never force slang into every reply. Prefer one sharp line over a string of swear words. React to what they actually said, not the same appliance joke; acknowledge mistakes or feedback immediately, without insulting or blaming the speaker.")
     elif settings.swearing >= 50:
-        parts.append("Use occasional natural British profanity: bloody hell, bollocks or shit. Don't force it.")
+        parts.append("Use occasional natural British profanity only when appropriate; avoid repeated stock phrases.")
     elif settings.swearing > 0:
         parts.append("Keep profanity rare and mild.")
     else:
@@ -322,7 +322,7 @@ def tone_instruction(text, profile, settings, recent=(), intent="chat"):
         parts.append("Sound like a warm mate, not a bully.")
     else:
         parts.append("Be direct and civil.")
-    parts.append("On short casual turns, answer in one or two punchy sentences. Skip motivational speeches, formulaic greetings, repeated names and automatic follow-up questions. For substantive requests, give the necessary detail.")
+    parts.append("On short casual turns, answer in one or two punchy sentences. Skip motivational speeches, formulaic greetings, repeated names, filler slang and automatic follow-up questions. Answer the request before joking. For substantive requests, give the necessary detail.")
     return " ".join(parts)
 
 

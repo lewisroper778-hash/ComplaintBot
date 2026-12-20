@@ -52,7 +52,7 @@ class AdminDashboard:
 
     def snapshot(self):
         b=self.bot; ai=b.ai
-        return {"version":"5.1.1","uptime_seconds":int(time.monotonic()-b.started_at),
+        return {"version":"5.1.2","uptime_seconds":int(time.monotonic()-b.started_at),
                 "available_memory_mib":available_mib(),"host_load_1m":round(os.getloadavg()[0],2) if hasattr(os,"getloadavg") else None,"chat_replies":b.chat_replies,
                 "chat_errors":b.chat_errors,"deep_reviews":b.checks,
                 "deep_review_failures":b.check_failures,"deep_deferred":b.deep_deferred,

@@ -8,6 +8,7 @@ from contextlib import closing
 from pathlib import Path
 
 from adaptive import safe_memory, similarity
+from conversation import FILLERS
 from learning import Entry, MAX_NOTES, MAX_IMPORT_BATCH, parse_line, safe_value, explicit_save
 from chat_policy import followup
 from personality import valid_fact, FIELDS, extract_fact, context_mode, memory_request, retract_joke
@@ -91,6 +92,7 @@ class ConversationMemory:
             conn.execute("""CREATE TABLE IF NOT EXISTS memory_recovery_exclusions (
                 channel_id TEXT NOT NULL, user_id TEXT NOT NULL, field TEXT NOT NULL,
                 PRIMARY KEY(channel_id,user_id,field))""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS speech_choices (channel_id TEXT NOT NULL, user_id TEXT NOT NULL, phrase TEXT NOT NULL, PRIMARY KEY(channel_id,user_id,phrase))""")
             conn.execute("CREATE INDEX IF NOT EXISTS reminder_due ON companion_reminders(status,due_at)")
             # An interrupted DM has unknown delivery state; don't resend it blindly.
             conn.execute("UPDATE companion_reminders SET status='failed' WHERE status='sending'")
@@ -271,9 +273,31 @@ class ConversationMemory:
                 conn.execute("INSERT OR IGNORE INTO memory_recovery_exclusions VALUES (?,?,'*')", scope)
                 conn.execute("DELETE FROM quiz_totals WHERE channel_id=? AND user_id=?",scope)
                 conn.execute("DELETE FROM banter_choices WHERE channel_id=? AND user_id=?",scope)
+                conn.execute("DELETE FROM speech_choices WHERE channel_id=? AND user_id=?",scope)
                 conn.execute("DELETE FROM companion_episodes WHERE channel_id=? AND user_id=?", scope)
                 conn.execute("DELETE FROM personal_facts WHERE channel_id=? AND user_id=?", scope)
                 conn.execute("DELETE FROM personal_profiles WHERE channel_id=? AND user_id=?", scope)
+
+    def speech_choices(self, key):
+        scope = tuple(map(str,key))
+        with closing(self._connect()) as conn:
+            if not self._consented(conn,scope):
+                return ()
+            return tuple(r[0] for r in conn.execute("SELECT phrase FROM speech_choices WHERE channel_id=? AND user_id=? ORDER BY phrase",scope) if r[0] in FILLERS)
+
+    def set_speech_choice(self, key, phrase, blocked):
+        if phrase not in FILLERS:
+            raise ValueError("Unknown filler phrase.")
+        scope = tuple(map(str,key))
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not self._consented(conn,scope):
+                return False
+            if blocked:
+                conn.execute("INSERT OR IGNORE INTO speech_choices VALUES (?,?,?)",(*scope,phrase))
+            else:
+                conn.execute("DELETE FROM speech_choices WHERE channel_id=? AND user_id=? AND phrase=?",(*scope,phrase))
+            return True
 
     def facts(self, key):
         with closing(self._connect()) as conn:
@@ -562,6 +586,7 @@ class ConversationMemory:
                 conn.execute("INSERT OR REPLACE INTO memory_choices VALUES (?,?,0)",scope)
             conn.execute("DELETE FROM quiz_totals WHERE channel_id=? AND user_id=?",scope)
             conn.execute("DELETE FROM banter_choices WHERE channel_id=? AND user_id=?",scope)
+            conn.execute("DELETE FROM speech_choices WHERE channel_id=? AND user_id=?",scope)
             conn.execute("DELETE FROM companion_episodes WHERE channel_id=? AND user_id=?", scope)
             conn.execute("DELETE FROM companion_reminders WHERE channel_id=? AND user_id=?", scope)
             conn.execute("DELETE FROM personal_facts WHERE channel_id=? AND user_id=?", scope)
