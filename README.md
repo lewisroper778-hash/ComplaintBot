@@ -2,6 +2,8 @@
 
 A Discord conversational and complaint-roasting bot that uses your existing Ollama server.
 
+**Current upgrade: [Dodgy Dave 5.1.1 — durable memory](DAVE511.md).**
+
 ## Important: this package does not install Ollama
 
 It connects to the Ollama service already running on your network:
