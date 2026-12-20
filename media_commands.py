@@ -6,6 +6,11 @@ from contextlib import suppress
 import discord
 from media import MediaError, MAX_IMAGE, SpeakerCapture, prepare_image, recognise, british_wav, enabled
 from ollama_client import InferenceError
+from chat_policy import SYSTEM_PROMPT
+from calculator import chat_calculation
+from companion import utility
+from brain import local_reasoning
+from personality import PersonalitySettings, tone_instruction
 
 def register(bot, ask, identity, channel_id):
     def allowed(interaction):
@@ -29,7 +34,8 @@ def register(bot, ask, identity, channel_id):
             vc.stop()
             source.cleanup()
     async def error(interaction, exc):
-        msg = str(exc) if isinstance(exc, MediaError) else "That local media request failed. Check /health and the server configuration."
+        msg = (str(exc) if isinstance(exc, MediaError) else exc.user_message if isinstance(exc, InferenceError)
+               else "That local media request failed. Check /health and the server configuration.")
         await interaction.followup.send(msg, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     @bot.tree.command(name="describe_image", description="Privately ask Dave about an image you explicitly attach.")
@@ -109,8 +115,13 @@ def register(bot, ask, identity, channel_id):
                         bot.ai._slots.release()
                     if voice_channel(interaction) != original:
                         raise MediaError("Listening cancelled.")
-                    reply = await ask([{"role":"system","content":"You are Dodgy Dave, a witty British fictional AI. " + identity.instruction() + " Answer clearly and briefly. Be respectful; do not claim to have real experiences."},
-                                       {"role":"user","content":transcript}], temperature=.5, num_predict=120)
+                    settings = PersonalitySettings.from_env()
+                    reply = (chat_calculation(transcript) or utility(transcript) or local_reasoning(transcript)
+                             or identity.reply(transcript, {}, settings))
+                    if reply is None:
+                        reply = await ask([{"role":"system","content":SYSTEM_PROMPT + " " + identity.instruction()
+                                            + " " + tone_instruction(transcript, {}, settings) + " Answer briefly for voice."},
+                                           {"role":"user","content":transcript}], temperature=.5, num_predict=120)
                     if voice_channel(interaction) != original:
                         raise MediaError("Listening cancelled.")
                     if speak_reply:

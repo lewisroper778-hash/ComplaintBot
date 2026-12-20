@@ -614,11 +614,18 @@ async def ask_ollama(
     if bot.session is None or bot.ai is None:
         raise InferenceError("connection")
 
-    try:
-        return await bot.ai.chat(bot.session, messages, temperature, num_predict, response_format=response_format)
-    except aiohttp.ClientError:
-        # Avoid exposing raw server responses, request content or URLs.
-        raise InferenceError("connection") from None
+    for attempt in range(2):
+        try:
+            return await bot.ai.chat(bot.session, messages, temperature, num_predict, response_format=response_format)
+        except aiohttp.ClientConnectionError:
+            if attempt:
+                raise InferenceError("connection") from None
+        except InferenceError as exc:
+            if exc.kind != "connection" or attempt:
+                raise
+        except aiohttp.ClientError:
+            raise InferenceError("connection") from None
+        await asyncio.sleep(1)
 
 
 async def ask_live(messages, temperature, num_predict, progress):
@@ -1017,6 +1024,7 @@ async def health_command(interaction: discord.Interaction):
             f"Inference admitted {ai._admitted if ai else 0} | last generation {ai.last_rate if ai else 0:.2f} tok/s\n"
             f"Inference completions {ai.completed if ai else 0}, recorded failures {ai.failures if ai else 0}\n"
             f"Self-reviews {bot.checks}, incomplete {bot.check_failures} | Media completed {bot.media.completed}, failed {bot.media.failed}\n"
+            f"Voice {media_enabled('DAVE_VOICE')} | TTS {media_enabled('DAVE_TTS')} | Vision {bool(os.getenv('DAVE_VISION_MODEL', '').strip())} | Media busy {bot.media.lock.locked()}\n"
             f"Research lookups {bot.research.lookups}, cached {bot.research.cache_hits} | "
             f"Reminder worker {'running' if bot.reminder_task and not bot.reminder_task.done() else 'stopped'}")
     await interaction.response.send_message(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())

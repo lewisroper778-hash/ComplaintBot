@@ -113,3 +113,18 @@ class VisionTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(payloads[0]["messages"][1]["images"],["encoded"])
         self.assertEqual(ai._admitted,0)
         self.assertFalse(ai._slots.locked())
+
+class MediaConsentTests(unittest.IsolatedAsyncioTestCase):
+    async def test_disabled_commands_do_not_capture_or_read(self):
+        from unittest.mock import patch
+        import bot
+        response=SimpleNamespace(send_message=AsyncMock(),defer=AsyncMock())
+        interaction=SimpleNamespace(response=response,guild=SimpleNamespace(),channel_id=1)
+        attachment=SimpleNamespace(read=AsyncMock(),size=1)
+        with patch.dict("os.environ",{"DAVE_VISION_MODEL":"","DAVE_VOICE":"true","DAVE_TTS":"false"}):
+            await bot.bot.tree.get_command("describe_image").callback(interaction,attachment)
+            await bot.bot.tree.get_command("voice_listen").callback(interaction,False)
+            await bot.bot.tree.get_command("say").callback(interaction,"test")
+        self.assertEqual(response.send_message.await_count,3)
+        response.defer.assert_not_awaited()
+        attachment.read.assert_not_awaited()
