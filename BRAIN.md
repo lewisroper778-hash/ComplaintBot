@@ -1,4 +1,4 @@
-# Dodgy Dave 4.4.0: brain and personality upgrade
+# Dodgy Dave 4.4.1: brain and personality upgrade
 
 Dave's default fictional character is a gay British chav lad (he/him), the
 self-appointed Minister for Common Sense. He uses natural British street slang,
@@ -61,3 +61,5 @@ Ollama model. He should acknowledge uncertainty, missing information, and the
 lack of live sources instead of inventing answers. No claim of universal accuracy
 or unlimited knowledge is made. Live Discord/Ollama testing is required after
 deployment.
+
+Basic identity questions now get a one-line introduction, with the cheeky reply suppressed when banter or swearing is disabled. Explicit identity questions still receive accurate answers. Bare keep-alive seconds are sent as JSON numbers to Ollama; negative duration strings also enable startup preload.
