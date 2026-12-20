@@ -9,7 +9,7 @@ import re
 from contextlib import suppress
 from collections import defaultdict, OrderedDict
 
-from entertainment import ConversationGames
+from entertainment import ConversationGames, GroupQuiz
 from mentions import ExplicitMentions, parse_request
 from brain import DaveIdentity, local_reasoning, reasoning_instruction, referential_followup, joke_request, quick_joke
 from instant_banter import instant_intent, instant_reply, aircraft_preference_reply, top_bottom_reply
@@ -20,7 +20,7 @@ from memory import ConversationMemory
 from reply_format import format_reply, discord_chunks
 from personality import PersonalitySettings, extract_fact, tone_instruction, serious_context, reply_context, FIELDS, banter_decision, relevant_running_joke, entertainment_style, stop_banter_reply, context_mode, memory_request, retract_joke, relevant_profile, corrected_preference
 from research import (ResearchClient, ResearchSettings, auto_research, clean_query,
-                      research_response, UNAVAILABLE, local_knowledge_topic)
+                      research_response, UNAVAILABLE, local_knowledge_topic, ResearchPresentation, wants_source_links, source_followup)
 from ollama_client import (InferenceError, InferenceSettings, OllamaClient,
                            model_family, compact_prompt_model, route_temperature, supports_preview)
 
@@ -69,6 +69,7 @@ MESSAGE_CHARS = max(120, min(1900, int(os.getenv("DAVE_MESSAGE_CHARS", "1900")))
 MAX_REPLY_CHARS = max(500, min(10000, int(os.getenv("DAVE_MAX_REPLY_CHARS", "6000"))))
 MAX_GENERATION_TOKENS = max(150, min(1200, int(os.getenv("DAVE_MAX_GENERATION_TOKENS", "1200"))))
 CONTINUATION_TOKENS = max(0, min(240, int(os.getenv("DAVE_CONTINUATION_TOKENS", "240"))))
+ADDRESS_ONLY = os.getenv("DAVE_ADDRESS_ONLY", "false").strip().lower() == "true"
 STREAM_REPLIES = os.getenv("DAVE_STREAM_REPLIES", "true").strip().lower() == "true"
 PERSONALITY = PersonalitySettings.from_env()
 IDENTITY = DaveIdentity.from_env()
@@ -111,6 +112,8 @@ class DodgyDaveBot(commands.Bot):
         self.ai = None
         self.research = ResearchClient(RESEARCH_SETTINGS)
         self.games = ConversationGames()
+        self.group_quiz = GroupQuiz()
+        self.research_presentation = ResearchPresentation()
         self.explicit_mentions = ExplicitMentions()
         self.cooldowns = {}
         self.reply_owners = OrderedDict()
@@ -260,6 +263,19 @@ class DodgyDaveBot(commands.Bot):
 
         if not content:
             return
+        if ADDRESS_ONLY:
+            bot_id = getattr(self.user, "id", 0)
+            ref = getattr(getattr(message, "reference", None), "resolved", None)
+            reply_to_dave = bool(bot_id and getattr(getattr(ref, "author", None), "id", 0) == bot_id)
+            named = re.match(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave(?:[,!: ]|$)", content, re.I)
+            tagged = bool(bot_id and re.match(rf"^<@!?{bot_id}>", content))
+            if not (named or tagged or reply_to_dave):
+                await self.process_commands(message)
+                return
+            if tagged:
+                content = re.sub(rf"^<@!?{bot_id}>\s*", "", content).strip()
+                if not content:
+                    return
 
         user_key = (
             message.channel.id,
@@ -333,6 +349,10 @@ class DodgyDaveBot(commands.Bot):
                         reply = "Event saved (or corrected)." if saved else "Enable /profile first to save an event."
                 except ValueError as exc:
                     reply = str(exc)
+                if reply is None and source_followup(content):
+                    reply = self.research_presentation.sources(user_key)
+                if reply is None:
+                    reply = self.group_quiz.respond(user_key, message.author.display_name, content)
                 reply = reply or chat_calculation(content) or utility(content) or local_reasoning(content)
                 if reply is None:
                     policy = chat_policy(content)
@@ -413,7 +433,7 @@ class DodgyDaveBot(commands.Bot):
                     elif (auto_research(RESEARCH_SETTINGS, content, policy) and not reference
                             and not serious_context(content, prior_user)):
                         async with message.channel.typing():
-                            reply = await research_answer(content)
+                            reply = self.research_presentation.present(user_key, await research_answer(content), include_sources=wants_source_links(content))
                         delivery_limit = 1900  # keep validated source URLs intact
                     else:
                         if enabled and fact and not serious_context(content, prior_user):
@@ -601,7 +621,7 @@ async def research_answer(question):
 
 @bot.tree.command(name="research", description="Research a public question using enabled external sources.")
 @app_commands.describe(question="Public question only; text is sent to enabled external search providers")
-async def research_command(interaction: discord.Interaction, question: str):
+async def research_command(interaction: discord.Interaction, question: str, sources: bool = False):
     if RESEARCH_SETTINGS.mode == "off":
         await interaction.response.send_message("Research is disabled. Ask an admin to enable it.", ephemeral=True)
         return
@@ -613,7 +633,7 @@ async def research_command(interaction: discord.Interaction, question: str):
         return
     await interaction.response.defer(thinking=True)
     try:
-        answer = await research_answer(question)
+        answer = bot.research_presentation.present((interaction.channel_id, interaction.user.id), await research_answer(question), include_sources=sources or wants_source_links(question))
     except Exception:
         log.warning("Research request failed")
         answer = UNAVAILABLE
@@ -764,6 +784,8 @@ async def forget(interaction: discord.Interaction, confirm: bool):
         async with bot.user_locks[key]:
             count = await asyncio.to_thread(bot.memory.forget, key)
             bot.games.clear(key)
+            bot.group_quiz.clear(key)
+            bot.research_presentation.clear(key)
         await interaction.followup.send(
             f"Deleted {count} saved exchanges, your profile, events and reminders in this channel. "
             "This does not delete Discord messages or NAS backups.",
@@ -787,6 +809,8 @@ async def profile_command(interaction: discord.Interaction, enabled: bool):
         await asyncio.to_thread(bot.memory.set_profile, key, enabled)
         if not enabled:
             bot.games.clear(key)
+            bot.group_quiz.clear(key)
+            bot.research_presentation.clear(key)
     await interaction.followup.send(
         "Personal memory enabled here. Use /remember or tell me a simple preference. "
         "Relevant facts may appear in my public replies. Use /memories and /episodes to inspect, /profile false to disable. /episode saves an important event."
