@@ -29,11 +29,12 @@ class InferenceSettings:
             raise ValueError("Invalid Ollama resource settings; see README")
 
     @classmethod
-    def from_env(cls):
+    def from_env(cls, model=""):
+        nemotron = model_family(model) == "nemotron-3.5-bolt"
         return cls(
             timeout=int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "300")),
-            context=int(os.getenv("OLLAMA_NUM_CTX", "4096")),
-            keep_alive=os.getenv("OLLAMA_KEEP_ALIVE", "30m"),
+            context=int(os.getenv("OLLAMA_NUM_CTX", "2048" if nemotron else "4096")),
+            keep_alive=os.getenv("OLLAMA_KEEP_ALIVE", "-1" if nemotron else "30m"),
             concurrency=int(os.getenv("OLLAMA_CONCURRENCY", "1")),
             queue_size=int(os.getenv("OLLAMA_QUEUE_SIZE", "2")),
             queue_timeout=int(os.getenv("OLLAMA_QUEUE_TIMEOUT_SECONDS", "20")),
@@ -123,6 +124,10 @@ def model_family(model):
     return model.strip().casefold().split(":", 1)[0]
 
 
+def compact_prompt_model(model):
+    return model_family(model) in {"llama3.2", "nemotron-3.5-bolt"}
+
+
 def supports_preview(model):
     return model_family(model) in {"llama3.2", "qwen2.5"}
 
@@ -157,6 +162,20 @@ class OllamaClient:
         if model_family(self.model) == "llama3.2":
             options.update(top_p=0.9, top_k=40, repeat_penalty=1.1)
         return options
+
+    async def preload(self, session):
+        """Warm the configured runner without generating text or changing memory."""
+        async with self._slots:
+            async with asyncio.timeout(self.settings.timeout):
+                payload = {"model": self.model, "keep_alive": self.settings.keep_alive,
+                           "stream": False, "options": {
+                               "num_ctx": self.settings.context,
+                               "num_gpu": self.settings.gpu_layers,
+                               "num_thread": self.settings.threads}}
+                async with session.post(f"{self.url}/api/generate", json=payload) as response:
+                    body = await response.json(content_type=None)
+                    if response.status >= 400 or not isinstance(body, dict) or body.get("error") or not body.get("done"):
+                        raise InferenceError("server", response.status)
 
     async def chat(self, session, messages, temperature=0.2, num_predict=200, response_format=None):
         config = self.settings

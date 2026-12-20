@@ -18,6 +18,18 @@ QUIZ = (
     ("Which gas makes up most of Earth's atmosphere?", ("Oxygen", "Nitrogen", "Carbon dioxide"), 1),
     ("What is the capital of Iceland?", ("Reykjavík", "Oslo", "Helsinki"), 0),
     ("Which chess piece moves in an L shape?", ("Bishop", "Rook", "Knight"), 2),
+    ("Which aircraft control surface primarily controls roll?", ("Ailerons", "Rudder", "Elevator"), 0),
+    ("Which Finnish word describes a steam or heat bathing room?", ("Sisu", "Sauna", "Suomi"), 1),
+    ("What is the smallest prime number?", ("One", "Two", "Three"), 1),
+    ("Which planet has the shortest orbital period around the Sun?", ("Mercury", "Earth", "Venus"), 0),
+    ("Which of these is measured in joules?", ("Power", "Pressure", "Energy"), 2),
+    ("Which ocean lies between Africa and Australia?", ("Atlantic", "Indian", "Arctic"), 1),
+    ("What is the chemical symbol for silver?", ("Ag", "Si", "Au"), 0),
+    ("What is the primary purpose of aircraft flaps during landing?", ("Increase lift and drag", "Increase cabin pressure", "Steer the nose wheel"), 0),
+    ("How many bits are in one byte?", ("Four", "Eight", "Sixteen"), 1),
+    ("Which city is the capital of Norway?", ("Stockholm", "Helsinki", "Oslo"), 2),
+    ("Which keyboard shortcut commonly pastes copied text on Windows?", ("Ctrl+V", "Ctrl+X", "Ctrl+Z"), 0),
+    ("Which game uses the terms check and checkmate?", ("Draughts", "Chess", "Backgammon"), 1),
 )
 RIDDLES = (
     ("What has keys but opens no locks?", ("piano", "a piano", "keyboard", "a keyboard")),
