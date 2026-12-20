@@ -23,6 +23,15 @@ class NemotronTests(unittest.IsolatedAsyncioTestCase):
         await client.preload(session)
         url, payload = session.requests[0]
         self.assertEqual(url, "http://ollama/api/generate")
-        self.assertEqual(payload, {"model": "nemotron-3.5-bolt:e2b", "keep_alive": "-1", "stream": False,
+        self.assertEqual(payload, {"model": "nemotron-3.5-bolt:e2b", "keep_alive": -1, "stream": False,
                                    "options": {"num_ctx":2048, "num_gpu":0, "num_thread":4}})
         self.assertEqual(client._slots._value, 1)
+
+    async def test_numeric_keep_alive_chat_payload(self):
+        messages = [{"role": "system", "content": "Dave"}, {"role": "user", "content": "Hi"}]
+        for raw, expected in (("-1", -1), ("-1m", "-1m"), ("0", 0), ("30m", "30m"), ("60", 60)):
+            client = OllamaClient("http://ollama", "nemotron-3.5-bolt:e2b", InferenceSettings(keep_alive=raw))
+            session = Session(Response())
+            await client.chat(session, messages)
+            self.assertEqual(session.requests[0][1]["keep_alive"], expected)
+            self.assertEqual(client.settings.indefinite, raw.startswith("-"))
