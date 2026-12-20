@@ -39,7 +39,7 @@ def compact_context(data, encode, system, query, context, budget):
             break
         if field in data:
             data[field] = {} if isinstance(data[field], dict) else []
-    for field in ("previous_answer_to_revise_unverified", "previous_question_unverified", "reply_to_unverified"):
+    for field in ("retry_previous_answer_unverified", "previous_answer_to_revise_unverified", "previous_question_unverified", "reply_to_unverified"):
         if cost() <= context:
             break
         if data.get(field):

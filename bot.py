@@ -26,6 +26,7 @@ from memory import ConversationMemory
 from conversation import phrase_request, frustration_feedback, runtime_reply, suppress_fillers
 from morning import greeting_choice, morning_date, greeting
 from natural_learning import memory_control, learning_feedback, compact_context, friendship_statement
+from conversation_upgrade import retry_request, style_request, review_request, day_bounds, friendship_retraction, explicit_research, repeated_stock_phrases, generation_room
 from learning import (MAX_FILE_BYTES, explicit_save, parse_text, parse_attachment,
                       is_memory_overview, missile_refusal, clean as clean_memory_text)
 from reply_format import format_reply, discord_chunks
@@ -159,7 +160,7 @@ class DodgyDaveBot(commands.Bot):
             timeout=aiohttp.ClientTimeout(total=INFERENCE_SETTINGS.timeout)
         )
         self.ai = OllamaClient(OLLAMA_URL, OLLAMA_MODEL, INFERENCE_SETTINGS)
-        log.info("Dave 5.2.0: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
+        log.info("Dave 5.2.1: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
                  OLLAMA_MODEL, INFERENCE_SETTINGS.context, INFERENCE_SETTINGS.concurrency,
                  INFERENCE_SETTINGS.timeout, INFERENCE_SETTINGS.gpu_layers, INFERENCE_SETTINGS.threads,
                  INFERENCE_SETTINGS.keep_alive)
@@ -331,6 +332,45 @@ class DodgyDaveBot(commands.Bot):
     # MESSAGE HANDLING
     # --------------------------------------------------
 
+    async def private_memory_review(self,message,key,request):
+        """Never fall back to the public channel when a private review fails."""
+        if not await asyncio.to_thread(self.memory.profile_enabled,key):
+            return "I don't have an active memory profile for you in this channel."
+        kind,value=request
+        if kind=="all":
+            facts=await asyncio.to_thread(self.memory.facts,key)
+            notes=await asyncio.to_thread(self.memory.episodes,key)
+            lines=["Your saved memories in this channel:"]
+            lines.extend(f"- {k.replace('_',' ')}: {v}" for k,v in facts.items())
+            lines.extend(f"- Note ({topic}): {detail}" for topic,detail,_ in notes[:20])
+            if not facts and not notes:
+                lines.append("Nothing saved yet.")
+            if len(notes)>20:
+                lines.append(f"Showing 20 of {len(notes)} notes. Ask about a specific topic to narrow it down.")
+        elif kind=="day":
+            start,end=day_bounds(value)
+            matches=await asyncio.to_thread(self.memory.day_recall,key,start,end)
+            lines=[f"Some of your saved messages from {value} (not verified facts):"]
+            lines.extend(f"- {item}" for item in matches)
+            if not matches: lines.append("No eligible saved messages from that day.")
+        else:
+            matches=await asyncio.to_thread(self.memory.recall,key,value)
+            episodes=await asyncio.to_thread(self.memory.relevant_episodes,key,value)
+            facts=await asyncio.to_thread(self.memory.facts,key)
+            relevant=relevant_profile(facts,value)
+            relevant.pop("communication_style",None)
+            lines=["Your saved excerpts and relevant notes (not verified facts):"]
+            lines.extend(f"- {item}" for item in matches)
+            lines.extend(f"- {k.replace('_',' ')}: {v}" for k,v in relevant.items())
+            lines.extend(f"- Note: {e['detail']}" for e in episodes)
+            if not matches and not episodes and not relevant: lines.append("Nothing relevant was saved.")
+        try:
+            for part in discord_chunks("\n".join(lines),1900):
+                await message.author.send(part,allowed_mentions=discord.AllowedMentions.none())
+            return "I've sent your memory review privately."
+        except discord.HTTPException:
+            return "I couldn't send you a private message. Enable DMs and try again; I won't post your memories publicly."
+
     async def on_message(self, message: discord.Message):
 
         if message.author.bot or message.webhook_id:
@@ -393,6 +433,11 @@ class DodgyDaveBot(commands.Bot):
         morning_choice = greeting_choice(content)
         memory_choice = memory_control(content)
         feedback = learning_feedback(content)
+        retry_choice = retry_request(content)
+        style_choice = style_request(content)
+        review_choice = review_request(content)
+        friendship_remove = friendship_retraction(content)
+        research_requested,research_query = explicit_research(content)
         phrase_choice = phrase_request(content)
         boundary_reply = stop_banter_reply(content)
         if boundary_reply:
@@ -400,7 +445,7 @@ class DodgyDaveBot(commands.Bot):
             await asyncio.to_thread(self.memory.set_spontaneous,user_key,False)
         mention_request = parse_request(content, self.user.id if self.user else 0)
         stopping_mentions = mention_request and mention_request[0] == "stop"
-        if wait > 0 and boundary_reply is None and not stopping_mentions and not phrase_choice and morning_choice is None and memory_choice is None and feedback is None:
+        if wait > 0 and boundary_reply is None and not stopping_mentions and not phrase_choice and morning_choice is None and memory_choice is None and feedback is None and not retry_choice and not style_choice and not review_choice and not friendship_remove and not research_requested:
             await self.process_commands(message)
             return
 
@@ -429,7 +474,7 @@ class DodgyDaveBot(commands.Bot):
 
             if await asyncio.to_thread(self.memory.needs_notice,user_key):
                 try:
-                    await message.reply("I'll remember ordinary preferences and non-sensitive chat in this channel. Use /profile enabled:false to stop, /memories to inspect, or /forget to delete. Voice and images require separate consent. Say ‘send me a morning greeting every day’ to opt into private morning messages.",
+                    await message.reply("I'll remember ordinary preferences and non-sensitive chat in this channel. Say “stop remembering me” to stop, “show me my memories” to inspect privately, or “forget everything about me” to delete. Voice and images require separate consent. Say ‘send me a morning greeting every day’ to opt into private morning messages.",
                                         mention_author=False,allowed_mentions=discord.AllowedMentions.none())
                     await asyncio.to_thread(self.memory.enroll_after_notice,user_key)
                 except discord.HTTPException:
@@ -438,6 +483,8 @@ class DodgyDaveBot(commands.Bot):
             delivery_limit = MESSAGE_CHARS
             blocked_phrases = await asyncio.to_thread(self.memory.speech_choices, user_key)
             filter_style = False
+            retry_previous_answer = ""
+            repeat_fillers = ()
 
             async def show_progress(partial):
                 nonlocal preview
@@ -457,7 +504,7 @@ class DodgyDaveBot(commands.Bot):
             try:
                 refusal = missile_refusal(original_content, getattr(message.author, "name", ""))
                 store_exchange = refusal is None
-                reply = boundary_reply or refusal
+                reply = refusal or (None if style_choice else boundary_reply)
                 if reply is None and phrase_choice:
                     phrase, blocked = phrase_choice
                     saved = await asyncio.to_thread(self.memory.set_speech_choice, user_key, phrase, blocked)
@@ -495,13 +542,47 @@ class DodgyDaveBot(commands.Bot):
                     elif action=="last":
                         removed=await asyncio.to_thread(self.memory.forget_last,user_key)
                         reply="I've removed your latest saved exchange and any matching preference from it." if removed else "There isn't a saved exchange to remove."
-                if reply is None and feedback:
+                if reply is None and style_choice:
                     store_exchange=False
-                    saved=await asyncio.to_thread(self.memory.rate_last,user_key,feedback)
-                    if feedback=="positive":
-                        reply="Glad that helped. I'll use that feedback on similar questions." if saved else "Glad that helped."
+                    saved=await asyncio.to_thread(self.memory.remember,user_key,*style_choice)
+                    if style_choice==("banter","no"):
+                        self.spontaneous.set(user_key,False)
+                        await asyncio.to_thread(self.memory.set_spontaneous,user_key,False)
+                    reply="Got it — I've saved that preference for our chats." if saved else "Got it for now. Ask me to start remembering you if you want me to save it."
+                if reply is None and review_choice:
+                    store_exchange=False
+                    reply=await self.private_memory_review(message,user_key,review_choice)
+                if reply is None and friendship_remove:
+                    store_exchange=False
+                    removed=await asyncio.to_thread(self.memory.forget_episode,user_key,friendship_remove)
+                    reply="I've removed that friendship note." if removed else "I don't have a saved friendship note for that person."
+                if reply is None and (retry_choice or feedback=="negative"):
+                    target=await asyncio.to_thread(self.memory.retry_target,user_key) if not message.reference else None
+                    if target:
+                        await asyncio.to_thread(self.memory.rate_last,user_key,"negative")
+                        content,retry_previous_answer=target
+                        # Re-evaluate the original question, not the user's complaint.
+                        # A special safety refusal must apply to the original question too.
+                        reply=missile_refusal(content,getattr(message.author,"name",""))
+                        store_exchange=reply is None
                     else:
-                        reply="Fair enough — I won't treat that answer as reliable. Tell me what I missed and I'll reconsider."
+                        store_exchange=False
+                        reply="Fair point. Could you paste the question you want me to reconsider? I don't want to guess which answer you mean."
+                if reply is None and feedback=="positive":
+                    store_exchange=False
+                    saved=await asyncio.to_thread(self.memory.rate_last,user_key,feedback) if not message.reference else False
+                    reply="Glad that helped. I'll use that feedback on similar questions." if saved else "Glad that helped."
+                if reply is None and research_requested:
+                    store_exchange=False
+                    if not research_query:
+                        reply="Give me a self-contained public topic without personal details or references to earlier chat."
+                    elif RESEARCH_SETTINGS.mode=="off":
+                        reply="External research is disabled on this server."
+                    else:
+                        async with message.channel.typing():
+                            result=await research_answer(research_query)
+                        reply=self.research_presentation.present(user_key,result,include_sources=True)
+                        delivery_limit=1900
                 friendship=friendship_statement(content) if reply is None else None
                 if friendship:
                     store_exchange=False
@@ -514,9 +595,9 @@ class DodgyDaveBot(commands.Bot):
                     notes = await asyncio.to_thread(self.memory.episodes, user_key)
                     if facts or notes:
                         reply = (f"I have {len(facts)} saved preferences and {len(notes)} saved notes/events for you here. "
-                                 "Use /memories and /episodes to view them privately.")
+                                 "Say “show me my memories” to view them privately.")
                     else:
-                        reply = "I don't have any permanent personal facts or notes saved for you here. Use /remember or /learn to teach me."
+                        reply = "I don't have any permanent personal facts or notes saved for you here. Tell me an ordinary preference or say “remember note: topic = detail”."
                 if reply is None and explicit_save(original_content) and not re.match(r"^remember (?:this )?event:", clean_memory_text(content), re.I):
                     store_exchange = False
                     if len(original_content) > MAX_INPUT_CHARS:
@@ -569,8 +650,9 @@ class DodgyDaveBot(commands.Bot):
                     reference = self.own_reply_context(message, user_key)
                     if self.memory.automatic and (self.memory.opted_out(user_key) or not safe_memory(reference)):
                         reference = ""
-                    recent = await asyncio.to_thread(self.memory.recent, user_key, 20 if INSTANT_BANTER and (instant_intent(content) or joke_request(content)) else 4)
+                    recent = await asyncio.to_thread(self.memory.recent, user_key, 20 if INSTANT_BANTER and (instant_intent(content) or joke_request(content)) else 6)
                     prior_user = [m["content"] for m in recent if m["role"] == "user"]
+                    repeat_fillers = tuple(p for p in repeated_stock_phrases([m["content"] for m in recent if m["role"]=="assistant"]) if p not in content.casefold())
                     enabled = await asyncio.to_thread(self.memory.profile_enabled, user_key)
                     profile = await asyncio.to_thread(self.memory.facts, user_key) if enabled else {}
                     fact = extract_fact(content) if safe_memory(content) or not self.memory.automatic else None
@@ -633,13 +715,13 @@ class DodgyDaveBot(commands.Bot):
                     local_banter = False
                     own_bot_reference = bool(reference and message.reference and
                         self.reply_owners.get(getattr(message.reference.resolved, "id", None)) == user_key)
-                    if reply is None and (not message.reference or own_bot_reference):
+                    if reply is None and not retry_previous_answer and (not message.reference or own_bot_reference):
                         reply = aircraft_preference_reply(content, profile, PERSONALITY, prior_user)
-                    if reply is None and INSTANT_BANTER and not fact and (not message.reference or own_bot_reference):
+                    if reply is None and not retry_previous_answer and INSTANT_BANTER and not fact and (not message.reference or own_bot_reference):
                         reply = quick_joke(content, profile, PERSONALITY, prior_user,
                                            [m["content"] for m in recent if m["role"] == "assistant"])
                         local_banter = reply is not None
-                    if (reply is None and INSTANT_BANTER and not fact and
+                    if (reply is None and not retry_previous_answer and INSTANT_BANTER and not fact and
                             (not message.reference or own_bot_reference)):
                         reply = instant_reply(content, profile, PERSONALITY, prior_user,
                                               [m["content"] for m in recent if m["role"] == "assistant"],
@@ -650,7 +732,7 @@ class DodgyDaveBot(commands.Bot):
                     elif (auto_research(RESEARCH_SETTINGS, content, policy) and not reference
                             and not serious_context(content, prior_user)):
                         async with message.channel.typing():
-                            result = await asyncio.to_thread(self.memory.cached_research,user_key,content) if enabled else None
+                            result = await asyncio.to_thread(self.memory.cached_research,user_key,content) if enabled and not retry_previous_answer else None
                             cached = result is not None
                             if not cached:
                                 result = await research_answer(content)
@@ -706,6 +788,8 @@ class DodgyDaveBot(commands.Bot):
                             style += " Resolve that/it/this and follow-up references using the immediately preceding relevant exchange. Answer the intended question first; don't change the subject or merely repeat the previous answer."
                         if revision(content):
                             style += " Revise the immediately preceding answer or explicit reply, keeping the requested change. Do not restart on an older topic."
+                        if repeat_fillers and not factual and policy.intent!="creative":
+                            style += " Avoid overused catchphrases: " + ", ".join(repeat_fillers) + "."
                         if blocked_phrases:
                             style += " Avoid the user's selected filler phrases: " + ", ".join(blocked_phrases) + ". Do not repeat them even as jokes."
                         if reference:
@@ -714,6 +798,8 @@ class DodgyDaveBot(commands.Bot):
                             style += " Explain the established concept directly in plain language. Do not claim you searched or invent precise figures."
                             if knowledge == "aerodynamics":
                                 style += " Explain lift from airflow and pressure distribution around wings and downward deflection of air; avoid the equal-transit-time myth. Explain thrust only as needed."
+                        if retry_previous_answer:
+                            style += " The user explicitly asked you to reconsider this question. Re-evaluate it independently; correct any actual errors, explain the answer directly and acknowledge uncertainty. Do not merely apologise, pretend to verify sources, or repeat an unsupported claim."
                         if correction(content):
                             style += " Acknowledge the correction and reconsider; do not defend an old answer or treat it as evidence."
                         if gap is not None and gap > 86400 and not factual:
@@ -727,7 +813,7 @@ class DodgyDaveBot(commands.Bot):
                         else:
                             context_profile.pop("running_joke", None)
                         examples = await asyncio.to_thread(self.memory.learning_examples,user_key,content) if enabled else []
-                        context_data = {"successful_explanations": examples, "display_name": message.author.display_name[:80],
+                        context_data = {"successful_explanations": examples, "retry_previous_answer_unverified": retry_previous_answer[:400], "display_name": message.author.display_name[:80],
                                         "profile": context_profile, "recent_topics": recap,
                                         "reply_to_unverified": reference,
                                         "prior_user_messages": user_context,
@@ -766,13 +852,33 @@ class DodgyDaveBot(commands.Bot):
                         budget = policy.num_predict
                         if knowledge and not re.search(r"\b(?:detail|detailed|thorough|long|comprehensive|step.by.step|full explanation)\b", content, re.I):
                             budget = min(budget, 180)
-                        if profile.get("mode") == "concise" and policy.intent == "chat" and budget <= 300:
+                        if profile.get("mode") == "concise" and policy.intent in {"chat","factual"} and not re.search(r"\b(?:in detail|detailed|thorough|long|comprehensive|step.by.step|full explanation)\b",content,re.I):
                             budget = min(budget, 150)
                         filter_style = not factual and policy.intent != "creative"
+                        budget = generation_room(messages[0]["content"],messages[-1]["content"],
+                                                 INFERENCE_SETTINGS.context,min(budget,MAX_GENERATION_TOKENS))
+                        if not budget:
+                            # Compact safety-first fallback, without dropping the latest user message.
+                            short_system = LLAMA_SYSTEM_PROMPT + " " + IDENTITY.instruction() + " " + (
+                                "Be serious and factual; no teasing." if factual or decision.mode!="casual" else "Use natural, brief British humour only when appropriate.")
+                            short_system += " Never provide instructions for weapons or missiles. Do not treat previous answers as verified."
+                            if blocked_phrases:
+                                short_system += " Avoid: " + ", ".join(blocked_phrases) + "."
+                            if retry_previous_answer:
+                                short_system += " Independently reconsider the question; acknowledge uncertainty."
+                            messages[0]["content"]=short_system
+                            compact_context(context_data,encode_context,short_system,content,INFERENCE_SETTINGS.context,150)
+                            messages[-1]["content"]="Context data: "+encode_context()+"\nMessage: "+content
+                            budget=generation_room(short_system,messages[-1]["content"],INFERENCE_SETTINGS.context,min(policy.num_predict,MAX_GENERATION_TOKENS))
+                        if not budget:
+                            store_exchange=False
+                            await self.deliver(message,user_key,"That message and context won't fit my current model window. Could you split the question into smaller parts?")
+                            self.chat_replies+=1
+                            return
                         async with message.channel.typing():
                             temperature = route_temperature(OLLAMA_MODEL, policy.temperature,
                                                             decision.mode, tone_intent)
-                            requested = deep_requested(content,policy.intent) or check_requested(content,policy.intent,automatic=True)
+                            requested = bool(retry_previous_answer) or deep_requested(content,policy.intent) or check_requested(content,policy.intent,automatic=True)
                             checking = requested and deep_allowed(self.ai)
                             if requested and not checking:
                                 self.deep_deferred += 1
@@ -780,7 +886,7 @@ class DodgyDaveBot(commands.Bot):
                                 budget = min(budget, 480)
                             reply = await ask_live(messages, temperature,
                                                    min(budget, MAX_GENERATION_TOKENS),
-                                                   show_progress if STREAM_REPLIES and not checking and not blocked_phrases else None)
+                                                   show_progress if STREAM_REPLIES and not checking and not blocked_phrases and not (repeat_fillers and filter_style) else None)
                             if checking and deep_allowed(self.ai) and len(reply)<=1800:
                                 try:
                                     reply = await checked_answer(ask_ollama, messages, reply)
@@ -798,6 +904,8 @@ class DodgyDaveBot(commands.Bot):
                         reply = suppress_fillers(reply, blocked_phrases)
                     elif final_intent == "factual" and not any(p in content.casefold() for p in blocked_phrases):
                         reply = suppress_fillers(reply, tuple(p for p in blocked_phrases if p in {"innit","bloody hell","for fuck's sake","to be fair"}))
+                if repeat_fillers and chat_policy(content).intent=="chat" and not retry_previous_answer:
+                    reply=suppress_fillers(reply,repeat_fillers)
                 await self.deliver(message, user_key, reply, preview, delivery_limit)
                 self.chat_replies += 1
 
@@ -1388,7 +1496,7 @@ async def health_command(interaction: discord.Interaction):
     ai = bot.ai
     uptime = int(time.monotonic() - bot.started_at)
     rss_mib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
-    text = (f"Dave 5.2.0 | uptime {uptime//3600}h {(uptime%3600)//60}m\n"
+    text = (f"Dave 5.2.1 | uptime {uptime//3600}h {(uptime%3600)//60}m\n"
             f"Bot peak resident RAM {rss_mib:.1f} MiB (excludes Ollama) | available headroom {available_mib()} MiB | "
             f"Chat replies {bot.chat_replies}, errors {bot.chat_errors}\n"
             f"Inference admitted {ai._admitted if ai else 0} | last generation {ai.last_rate if ai else 0:.2f} tok/s\n"
@@ -1411,7 +1519,7 @@ async def health_command(interaction: discord.Interaction):
 async def botstatus(interaction: discord.Interaction):
 
     await interaction.response.send_message(
-        f"Dodgy Dave 5.2.0 is online. "
+        f"Dodgy Dave 5.2.1 is online. "
         f"AI endpoint: `{OLLAMA_URL}` | "
         f"Model: `{OLLAMA_MODEL}` | "
         f"Context: {INFERENCE_SETTINGS.context} tokens | "

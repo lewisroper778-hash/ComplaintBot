@@ -176,10 +176,56 @@ class ConversationMemory:
             conn.execute("BEGIN IMMEDIATE")
             if not self._consented(conn,scope):
                 return False
-            row=conn.execute("SELECT id FROM conversation_turns WHERE channel_id=? AND user_id=? ORDER BY id DESC LIMIT 1",scope).fetchone()
-            if row:
+            row=conn.execute("""SELECT id,CAST(strftime('%s',created_at) AS INTEGER) FROM conversation_turns
+                WHERE channel_id=? AND user_id=? ORDER BY id DESC LIMIT 1""",scope).fetchone()
+            if row and row[1] is not None and 0<=int(time.time())-row[1]<=1800:
                 conn.execute("INSERT OR REPLACE INTO learning_feedback VALUES (?,?,?,?)",(row[0],*scope,rating))
-            return bool(row)
+                return True
+            return False
+
+    def retry_target(self,key, now=None):
+        """Only the latest recent, own, ordinary substantive question is eligible."""
+        scope=tuple(map(str,key)); now=int(time.time() if now is None else now)
+        from chat_policy import chat_policy, followup
+        from conversation_upgrade import retry_request
+        with closing(self._connect()) as conn:
+            if not self._consented(conn,scope):
+                return None
+            row=conn.execute("""SELECT user_message,assistant_message,CAST(strftime('%s',created_at) AS INTEGER)
+                FROM conversation_turns WHERE channel_id=? AND user_id=? ORDER BY id DESC LIMIT 1""",scope).fetchone()
+        if not row or row[2] is None or not 0 <= now-row[2] <= 1800:
+            return None
+        question,answer,_=row
+        if (not safe_memory(question) or not safe_memory(answer) or extract_fact(question)
+            or explicit_save(question) or memory_request(question) or companion_declaration(question)
+            or retry_request(question) or followup(question) or context_mode(question)!="ordinary"
+            or "[excerpt]" in question or chat_policy(question).intent not in {"factual","math","technical","reasoning"}):
+            return None
+        return question,answer
+
+    def day_recall(self,key,start,end):
+        scope=tuple(map(str,key))
+        with closing(self._connect()) as conn:
+            if not self._consented(conn,scope):
+                return []
+            rows=conn.execute("""SELECT user_message,created_at FROM conversation_turns
+                WHERE channel_id=? AND user_id=? AND created_at>=? AND created_at<?
+                ORDER BY id DESC LIMIT 100""",(*scope,start,end)).fetchall()
+        # Only what this user wrote, and skip preference declarations and jokes.
+        output=[]
+        for i,(message,_) in enumerate(rows):
+            if i and retract_joke(rows[i-1][0]):
+                continue
+            if (not safe_memory(message) or extract_fact(message) or explicit_save(message)
+                or memory_request(message) or companion_declaration(message)
+                or retract_joke(message) or context_mode(message)!="ordinary"):
+                continue
+            excerpt=" ".join(message.split())[:220]
+            if excerpt not in output:
+                output.append(excerpt)
+            if len(output)==5:
+                break
+        return output
 
     def learning_examples(self, key, query):
         if not self.profile_enabled(key) or not safe_memory(query):
@@ -188,7 +234,7 @@ class ConversationMemory:
             rows=conn.execute("""SELECT t.user_message,t.assistant_message,f.rating FROM learning_feedback f
                 JOIN conversation_turns t ON t.id=f.turn_id AND t.channel_id=f.channel_id AND t.user_id=f.user_id
                 WHERE f.channel_id=? AND f.user_id=? AND NOT EXISTS (SELECT 1 FROM memory_choices c WHERE c.channel_id=f.channel_id AND c.user_id=f.user_id AND c.enabled=0) ORDER BY f.turn_id DESC LIMIT 100""",tuple(map(str,key))).fetchall()
-        return [{"question":q[:160],"answer_unverified":a[:220],"feedback":r} for q,a,r in rows
+        return [{"question":q[:160],"answer_unverified":a[:220] if r=="positive" else "", "feedback":r} for q,a,r in rows
                 if safe_memory(q) and safe_memory(a) and similarity(q,query)>=.35
                 and not extract_fact(q) and not memory_request(q) and not explicit_save(q)
                 and not companion_declaration(q) and context_mode(q)=="ordinary"][:2]
@@ -595,16 +641,17 @@ class ConversationMemory:
         terms = words(query)
         with closing(self._connect()) as conn:
             rows = conn.execute("""
-                SELECT id, user_message, assistant_message
-                FROM conversation_turns
-                WHERE channel_id = ? AND user_id = ?
-                ORDER BY id DESC LIMIT ?
+                SELECT t.id, t.user_message, t.assistant_message, f.rating
+                FROM conversation_turns t LEFT JOIN learning_feedback f ON f.turn_id=t.id AND f.channel_id=t.channel_id AND f.user_id=t.user_id
+                WHERE t.channel_id = ? AND t.user_id = ?
+                ORDER BY t.id DESC LIMIT ?
             """, (*map(str, key), min(500, max(1, candidate_limit)))).fetchall()
         # A direct "I was joking" retracts the immediately preceding turn.
         # Keep raw history for /memory and /forget, not as factual prompt context.
         retracted_ids = {rows[i+1][0] for i, row in enumerate(rows[:-1])
                          if retract_joke(row[1])}
-        rows = [row for row in rows if row[0] not in retracted_ids]
+        rows = [row[:3] for row in rows if row[0] not in retracted_ids and
+                (row[3]!="negative" or (row is rows[0] and followup(query)))]
         ranked = sorted(
             ((len(terms & words(user)), row_id, user, reply)
              for row_id, user, reply in rows), reverse=True)
