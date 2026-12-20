@@ -63,3 +63,14 @@ or unlimited knowledge is made. Live Discord/Ollama testing is required after
 deployment.
 
 Basic identity questions now get a one-line introduction, with the cheeky reply suppressed when banter or swearing is disabled. Explicit identity questions still receive accurate answers. Bare keep-alive seconds are sent as JSON numbers to Ollama; negative duration strings also enable startup preload.
+
+## Speaker and preference ownership
+
+Dave's fictional favourites are stable and separate from each user's opt-in
+profile: Airbus A350, Minecraft, chips, tea, purple, and 90s dance music.
+Simple favourite questions, Harry identity confusion, and direct last-message
+recall are handled locally with no inference. Plane/aircraft synonyms work
+for personal profile recall. Third-person preference questions without a
+clear owner ask for clarification rather than exposing other users' data.
+Group-chat prompts identify Dave and the current speaker explicitly; prior
+model replies are not authoritative facts. No storage schema change.
