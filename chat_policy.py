@@ -59,6 +59,7 @@ _REVISION = re.compile(
     r"(?:say|explain|rewrite|rephrase|repeat|summari[sz]e) (?:it|that|this|your (?:answer|reply))(?: again| differently| more simply| in .{1,60})?|"
     r"what do you mean(?: by that)?|what did you mean|what does (?:that|it|this) mean|why is that|how does that work|can you elaborate|could you elaborate|"
     r"no[, ]+i meant\b.*|i meant\b.*|that(?:'s| is) not what i (?:asked|meant)|"
+    r"(?:(?:can|could) you )?explain (?:that|it|this) (?:further|more|a bit more)|give me an example(?: of (?:that|it|this))?|"
     r"too (?:long|short|complicated)|in (?:one|two|three|[1-3]) (?:short )?sentences?)[.!?]*$", re.I)
 
 
