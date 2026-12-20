@@ -22,7 +22,7 @@ from personality import PersonalitySettings, extract_fact, tone_instruction, ser
 from research import (ResearchClient, ResearchSettings, auto_research, clean_query,
                       research_response, UNAVAILABLE, local_knowledge_topic)
 from ollama_client import (InferenceError, InferenceSettings, OllamaClient,
-                           model_family, route_temperature, supports_preview)
+                           model_family, compact_prompt_model, route_temperature, supports_preview)
 
 import aiohttp
 import discord
@@ -51,8 +51,9 @@ OLLAMA_URL = os.getenv(
     "http://192.168.0.169:30068"
 ).rstrip("/")
 
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "llama3.2:3b")
-INFERENCE_SETTINGS = InferenceSettings.from_env()
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "nemotron-3.5-bolt:e2b")
+INFERENCE_SETTINGS = InferenceSettings.from_env(OLLAMA_MODEL)
+PRELOAD_MODEL = os.getenv("OLLAMA_PRELOAD", "true" if INFERENCE_SETTINGS.keep_alive == "-1" else "false").strip().lower() == "true"
 RESEARCH_SETTINGS = ResearchSettings.from_env()
 
 GUILD_ID = int(os.getenv("GUILD_ID", "0") or 0)
@@ -115,6 +116,7 @@ class DodgyDaveBot(commands.Bot):
         self.reply_owners = OrderedDict()
         self.started_at = time.monotonic()
         self.reminder_task = None
+        self.preload_task = None
         self.chat_errors = 0
         self.chat_replies = 0
 
@@ -149,6 +151,20 @@ class DodgyDaveBot(commands.Bot):
             await self.tree.sync()
             log.info("Synced global slash commands")
         self.reminder_task = asyncio.create_task(self.reminder_loop())
+        if PRELOAD_MODEL and INFERENCE_SETTINGS.keep_alive != "0":
+            self.preload_task = asyncio.create_task(self.warm_model())
+
+    async def warm_model(self):
+        # Ollama may start a little later than Discord after a NAS reboot.
+        for attempt in range(3):
+            try:
+                await self.ai.preload(self.session)
+                log.info("Ollama model preloaded: %s", OLLAMA_MODEL)
+                return
+            except Exception:
+                log.warning("Ollama startup preload failed (attempt %s/3)", attempt + 1)
+                if attempt < 2:
+                    await asyncio.sleep(15)
 
     async def reminder_loop(self):
         await self.wait_until_ready()
@@ -179,6 +195,10 @@ class DodgyDaveBot(commands.Bot):
                 await asyncio.to_thread(self.memory.finish_reminder, reminder_id, success)
 
     async def close(self):
+        if self.preload_task:
+            self.preload_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self.preload_task
         if self.reminder_task:
             self.reminder_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -461,12 +481,12 @@ class DodgyDaveBot(commands.Bot):
                                         "conversation": "Discord group chat; respond to this speaker and shared situations they mention. Never assume others consent to roasting or reveal their private history."}
                         def encode_context():
                             data = context_data
-                            if model_family(OLLAMA_MODEL) == "llama3.2":
+                            if compact_prompt_model(OLLAMA_MODEL):
                                 # Keep meaningful values and all privacy instructions, omit empty optional data.
                                 data = {key: value for key, value in context_data.items()
                                         if value not in (None, "", [], {})}
                             return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
-                        base_prompt = LLAMA_SYSTEM_PROMPT if model_family(OLLAMA_MODEL) == "llama3.2" else SYSTEM_PROMPT
+                        base_prompt = LLAMA_SYSTEM_PROMPT if compact_prompt_model(OLLAMA_MODEL) else SYSTEM_PROMPT
                         messages = [
                             {"role": "system", "content": base_prompt + " " + IDENTITY.instruction() + " " + tone + " " + style +
                               " " + reasoning_instruction(policy.intent) +
