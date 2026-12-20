@@ -20,7 +20,10 @@ class BrainTests(unittest.TestCase):
         identity = DaveIdentity()
         self.assertIn("gay", identity.reply("Dave, are you gay?", {}, SETTINGS))
         self.assertIn("AI", identity.reply("What are you?", {}, SETTINGS))
-        self.assertIn("chav lad", identity.reply("Who are you?", {}, SETTINGS))
+        self.assertEqual(identity.reply("Who are you?", {}, SETTINGS), "I'm Dave ya fucking muppet")
+        self.assertEqual(identity.reply("Dave, what is your name?", {}, SETTINGS), "I'm Dave ya fucking muppet")
+        self.assertEqual(identity.reply("Who are you?", {"banter": "no"}, SETTINGS), "I'm Dave.")
+        self.assertEqual(identity.reply("Who are you?", {}, PersonalitySettings(swearing=0)), "I'm Dave.")
         self.assertIn("street slang", identity.instruction())
         self.assertIn("he/him", identity.reply("What are your pronouns?", {}, SETTINGS))
         self.assertIsNone(identity.reply("Are you gay and explain gravity?", {}, SETTINGS))
@@ -118,7 +121,7 @@ class BrainDiscordTests(unittest.IsolatedAsyncioTestCase):
                  patch.object(bot,"IDENTITY",DaveIdentity()), patch.object(bot,"INSTANT_BANTER",True), \
                  patch.object(bot,"ask_live",AsyncMock(return_value="B cannot contain C, so no.")) as ai, \
                  patch.object(bot,"research_answer",AsyncMock()) as research:
-                for text, expected in (("Dave, are you gay?", "gay"), ("Dave, what are your pronouns?", "he/him"),
+                for text, expected in (("Dave, who are you?", "I'm Dave ya fucking muppet"), ("Dave, are you gay?", "gay"), ("Dave, what are your pronouns?", "he/him"),
                                        ("How many Rs are in strawberry?", "**3**"), ("Tell me a joke", None)):
                     await instance.on_message(msg(text))
                     answer = instance.deliver.call_args.args[2]
@@ -134,7 +137,7 @@ class BrainDiscordTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("verify arithmetic and units", prompt)
                 self.assertEqual(ai.call_args.args[1], .1)
                 research.assert_not_awaited()
-                self.assertEqual(instance.memory.count((11,22)),5)
+                self.assertEqual(instance.memory.count((11,22)),6)
 
 
 if __name__ == "__main__":

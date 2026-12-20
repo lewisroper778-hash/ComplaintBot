@@ -7,6 +7,7 @@ from companion import episode_text, reminder_text
 from contextlib import closing
 from pathlib import Path
 
+from adaptive import safe_memory, similarity
 from chat_policy import followup
 from personality import valid_fact, FIELDS, extract_fact, context_mode, memory_request, retract_joke
 
@@ -16,8 +17,10 @@ def companion_declaration(text):
 
 
 class ConversationMemory:
-    def __init__(self, path):
+    def __init__(self, path, *, automatic=False, auto_enroll=True):
         self.path = Path(path)
+        self.automatic = automatic
+        self.auto_enroll = auto_enroll
 
     def _connect(self):
         conn = sqlite3.connect(self.path, timeout=5)
@@ -67,6 +70,15 @@ class ConversationMemory:
                 )
             """)
 
+            conn.execute("""CREATE TABLE IF NOT EXISTS memory_choices (
+                channel_id TEXT NOT NULL, user_id TEXT NOT NULL, enabled INTEGER NOT NULL,
+                PRIMARY KEY(channel_id,user_id))""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS banter_choices (
+                channel_id TEXT NOT NULL,user_id TEXT NOT NULL,
+                PRIMARY KEY(channel_id,user_id))""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS quiz_totals (
+                channel_id TEXT NOT NULL, user_id TEXT NOT NULL, label TEXT NOT NULL,
+                points INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(channel_id,user_id))""")
             conn.execute("""CREATE TABLE IF NOT EXISTS companion_episodes (
                 channel_id TEXT NOT NULL, user_id TEXT NOT NULL, topic TEXT NOT NULL,
                 detail TEXT NOT NULL, updated_at INTEGER NOT NULL,
@@ -81,6 +93,8 @@ class ConversationMemory:
 
     def save_episode(self, key, topic, detail):
         topic, detail = episode_text(topic, detail)
+        if self.automatic and (not safe_memory(topic) or not safe_memory(detail)):
+            raise ValueError("Save only a non-sensitive event.")
         scope = tuple(map(str, key))
         with closing(self._connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -97,10 +111,11 @@ class ConversationMemory:
 
     def episodes(self, key):
         with closing(self._connect()) as conn:
-            return conn.execute("""SELECT e.topic,e.detail,e.updated_at FROM companion_episodes e
+            rows = conn.execute("""SELECT e.topic,e.detail,e.updated_at FROM companion_episodes e
                 JOIN personal_profiles p USING(channel_id,user_id)
                 WHERE e.channel_id=? AND e.user_id=? ORDER BY updated_at DESC, topic LIMIT 50""",
                 tuple(map(str, key))).fetchall()
+        return [row for row in rows if not self.automatic or (safe_memory(row[0]) and safe_memory(row[1]))]
 
     def relevant_episodes(self, key, query):
         terms = set(re.findall(r"\w{3,}", query.casefold())) - {"what","about","remember","that","have","with","from","your","please","tell"}
@@ -115,6 +130,8 @@ class ConversationMemory:
                 (*map(str,key), topic.strip().casefold())).rowcount)
 
     def last_seen(self, key):
+        if self.automatic and self.opted_out(key):
+            return None
         with closing(self._connect()) as conn:
             return conn.execute("SELECT MAX(strftime('%s',created_at)) FROM conversation_turns WHERE channel_id=? AND user_id=?",
                                 tuple(map(str,key))).fetchone()[0]
@@ -162,6 +179,74 @@ class ConversationMemory:
                 conn.execute("UPDATE companion_reminders SET status='failed' WHERE id=? AND status='sending'", (reminder_id,))
 
 
+    def needs_notice(self, key):
+        if not self.automatic or not self.auto_enroll:
+            return False
+        with closing(self._connect()) as conn:
+            return not conn.execute("""SELECT 1 FROM memory_choices WHERE channel_id=? AND user_id=?
+                UNION SELECT 1 FROM personal_profiles WHERE channel_id=? AND user_id=?""",
+                (*map(str,key), *map(str,key))).fetchone()
+
+    def enroll_after_notice(self, key):
+        """Only called after an actual notice was delivered; never override opt-out."""
+        scope=tuple(map(str,key))
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not conn.execute("INSERT OR IGNORE INTO memory_choices VALUES (?,?,1)",scope).rowcount:
+                return False
+            conn.execute("INSERT OR IGNORE INTO personal_profiles VALUES (?,?)",scope)
+            return True
+
+    def opted_out(self,key):
+        with closing(self._connect()) as conn:
+            return bool(conn.execute("SELECT 1 FROM memory_choices WHERE channel_id=? AND user_id=? AND enabled=0",
+                                     tuple(map(str,key))).fetchone())
+
+    def spontaneous_enabled(self,key):
+        with closing(self._connect()) as conn:
+            return bool(conn.execute("SELECT 1 FROM banter_choices WHERE channel_id=? AND user_id=?",
+                                     tuple(map(str,key))).fetchone())
+
+    def set_spontaneous(self,key,enabled):
+        with closing(self._connect()) as conn, conn:
+            if enabled:
+                conn.execute("INSERT OR IGNORE INTO banter_choices VALUES (?,?)",tuple(map(str,key)))
+            else:
+                conn.execute("DELETE FROM banter_choices WHERE channel_id=? AND user_id=?",tuple(map(str,key)))
+
+    def quiz_point(self,key,label):
+        if self.opted_out(key) or (self.automatic and not self.profile_enabled(key)):
+            return
+        with closing(self._connect()) as conn, conn:
+            conn.execute("""INSERT INTO quiz_totals VALUES(?,?,?,1)
+                ON CONFLICT(channel_id,user_id) DO UPDATE SET label=excluded.label,points=points+1""",
+                (*map(str,key),label[:60]))
+
+    def quiz_leaderboard(self,channel):
+        with closing(self._connect()) as conn:
+            return conn.execute("SELECT label,points FROM quiz_totals WHERE channel_id=? ORDER BY points DESC,label LIMIT 10",
+                                (str(channel),)).fetchall()
+
+    def semantic_topics(self,key,query,limit=3):
+        """CPU-bounded concept matching over own non-sensitive messages only."""
+        if not self.profile_enabled(key) or not safe_memory(query):
+            return []
+        with closing(self._connect()) as conn:
+            rows=conn.execute("""SELECT user_message FROM conversation_turns WHERE channel_id=? AND user_id=?
+                ORDER BY id DESC LIMIT 2000""",tuple(map(str,key))).fetchall()
+        candidates=[]
+        seen=set()
+        for i,(message,) in enumerate(rows):
+            if (not safe_memory(message) or message.casefold() in seen or extract_fact(message)
+                or memory_request(message) or companion_declaration(message) or retract_joke(message)
+                or context_mode(message)!="ordinary" or (i and retract_joke(rows[i-1][0]))):
+                continue
+            score=similarity(query,message)
+            if score>=.24:
+                seen.add(message.casefold())
+                candidates.append((score,-i," ".join(message.split())[:160]))
+        return [m for _,_,m in sorted(candidates,reverse=True)[:min(5,max(0,limit))]]
+
     def profile_enabled(self, key):
         with closing(self._connect()) as conn:
             return conn.execute(
@@ -173,7 +258,11 @@ class ConversationMemory:
         with closing(self._connect()) as conn, conn:
             if enabled:
                 conn.execute("INSERT OR IGNORE INTO personal_profiles VALUES (?, ?)", scope)
+                conn.execute("INSERT OR REPLACE INTO memory_choices VALUES (?,?,1)", scope)
             else:
+                conn.execute("INSERT OR REPLACE INTO memory_choices VALUES (?,?,0)", scope)
+                conn.execute("DELETE FROM quiz_totals WHERE channel_id=? AND user_id=?",scope)
+                conn.execute("DELETE FROM banter_choices WHERE channel_id=? AND user_id=?",scope)
                 conn.execute("DELETE FROM companion_episodes WHERE channel_id=? AND user_id=?", scope)
                 conn.execute("DELETE FROM personal_facts WHERE channel_id=? AND user_id=?", scope)
                 conn.execute("DELETE FROM personal_profiles WHERE channel_id=? AND user_id=?", scope)
@@ -185,10 +274,12 @@ class ConversationMemory:
                 JOIN personal_profiles p USING (channel_id, user_id)
                 WHERE f.channel_id=? AND f.user_id=? ORDER BY f.field
             """, tuple(map(str, key))).fetchall()
-        return dict(rows)
+        return {field:value for field,value in rows if not self.automatic or safe_memory(value)}
 
     def remember(self, key, field, value):
         value = valid_fact(field, value)
+        if self.automatic and not safe_memory(value):
+            raise ValueError("Only ordinary non-sensitive preferences can be saved.")
         scope = tuple(map(str, key))
         with closing(self._connect()) as conn, conn:
             # One statement gates the write on consent; never recreate after opt-out.
@@ -214,13 +305,13 @@ class ConversationMemory:
             return []
         exchanges = self.recent(key, 12) if query is None else self.relevant(key, query, 8)
         return [" ".join(m["content"].split())[:120] for m in exchanges
-                if m["role"] == "user" and not companion_declaration(m["content"])
+                if m["role"] == "user" and (not self.automatic or safe_memory(m["content"])) and not companion_declaration(m["content"])
                 and not memory_request(m["content"]) and context_mode(m["content"]) == "ordinary"][-4:]
 
     def recent(self, key, max_messages):
         # Return complete exchanges in chronological order, never orphan replies.
         limit = max(0, max_messages // 2)
-        if not limit:
+        if not limit or (self.automatic and self.opted_out(key)):
             return []
         with closing(self._connect()) as conn:
             rows = conn.execute("""
@@ -232,6 +323,7 @@ class ConversationMemory:
         return [
             {"role": role, "content": content}
             for user, assistant in reversed(rows)
+            if not self.automatic or (safe_memory(user) and safe_memory(assistant))
             for role, content in (("user", user), ("assistant", assistant))
         ]
 
@@ -242,7 +334,7 @@ class ConversationMemory:
         unmatched recent pair. No schema changes or cross-scope reads.
         """
         limit = max(0, max_messages // 2)
-        if not limit:
+        if not limit or (self.automatic and self.opted_out(key)):
             return []
         stop = set("the a an and or to of in on is are was were it that this for "
                    "what which who how why when where do does did you your my me "
@@ -285,6 +377,31 @@ class ConversationMemory:
                 for _, user, reply in sorted(chosen)
                 for role, content in (("user", user), ("assistant", reply))]
 
+    def recall(self, key, topic):
+        """Explicit private retrieval across older history; never a verified fact.
+        Scan at most 5000 own turns and return at most five literal excerpts.
+        """
+        topic = " ".join(topic.split()).casefold()[:100]
+        if len(topic) < 3:
+            return []
+        with closing(self._connect()) as conn:
+            rows = conn.execute("""SELECT t.user_message FROM conversation_turns t
+                JOIN personal_profiles p USING(channel_id,user_id)
+                WHERE t.channel_id=? AND t.user_id=?
+                ORDER BY t.id DESC LIMIT 5000""", tuple(map(str,key))).fetchall()
+        excerpts = []
+        for i, (message,) in enumerate(rows):
+            if i and retract_joke(rows[i-1][0]):
+                continue
+            if ((self.automatic and not safe_memory(message)) or topic not in message.casefold() or extract_fact(message) or memory_request(message)
+                    or companion_declaration(message) or retract_joke(message)
+                    or context_mode(message) != "ordinary"):
+                continue
+            excerpts.append(" ".join(message.split())[:240])
+            if len(excerpts) == 5:
+                break
+        return excerpts or self.semantic_topics(key, topic, 5)
+
     def prompt_history(self, key, query, max_messages, *, factual=False, profile_enabled=False):
         """Separate unverified prior answers from user statements.
 
@@ -292,10 +409,12 @@ class ConversationMemory:
         its latest value (or deletion) is authoritative. Raw history is retained
         until the user explicitly deletes it.
         """
-        rows = self.relevant(key, query, max_messages)
+        rows = self.relevant(key, query, max_messages, candidate_limit=500 if profile_enabled else 200)
         history, user_context = [], []
         for user, assistant in zip(rows[::2], rows[1::2]):
             fact = extract_fact(user["content"])
+            if self.automatic and (not safe_memory(user["content"]) or not safe_memory(assistant["content"])):
+                continue
             if (companion_declaration(user["content"]) or memory_request(user["content"])
                     or retract_joke(user["content"]) or (fact and (profile_enabled or fact[0] == "name"))):
                 continue
@@ -308,7 +427,18 @@ class ConversationMemory:
         return history, user_context
 
     def append(self, key, user_message, assistant_message):
+        if self.automatic and (not self.profile_enabled(key) or self.opted_out(key)
+                               or not safe_memory(user_message) or not safe_memory(assistant_message)):
+            return
         with closing(self._connect()) as conn, conn:
+            if self.automatic:
+                conn.execute("BEGIN IMMEDIATE")
+                if conn.execute("SELECT 1 FROM memory_choices WHERE channel_id=? AND user_id=? AND enabled=0",tuple(map(str,key))).fetchone():
+                    return
+                last=conn.execute("""SELECT user_message,assistant_message FROM conversation_turns
+                    WHERE channel_id=? AND user_id=? ORDER BY id DESC LIMIT 1""",tuple(map(str,key))).fetchone()
+                if last==(user_message,assistant_message):
+                    return
             conn.execute("""
                 INSERT INTO conversation_turns
                     (channel_id, user_id, user_message, assistant_message)
@@ -325,6 +455,10 @@ class ConversationMemory:
     def forget(self, key):
         with closing(self._connect()) as conn, conn:
             scope = tuple(map(str, key))
+            if self.automatic:
+                conn.execute("INSERT OR REPLACE INTO memory_choices VALUES (?,?,0)",scope)
+            conn.execute("DELETE FROM quiz_totals WHERE channel_id=? AND user_id=?",scope)
+            conn.execute("DELETE FROM banter_choices WHERE channel_id=? AND user_id=?",scope)
             conn.execute("DELETE FROM companion_episodes WHERE channel_id=? AND user_id=?", scope)
             conn.execute("DELETE FROM companion_reminders WHERE channel_id=? AND user_id=?", scope)
             conn.execute("DELETE FROM personal_facts WHERE channel_id=? AND user_id=?", scope)

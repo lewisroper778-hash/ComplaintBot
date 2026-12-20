@@ -63,7 +63,7 @@ def social_banter(text):
 
 _REQUESTS = [
     ("name", r"(?:call me|my preferred name is|my nickname is|you can call me) (.+)"),
-    ("favourite_aircraft", r"my favou?rite aircraft is (.+)"),
+    ("favourite_aircraft", r"my favou?rite (?:aircraft|(?:aero)?plane|airplane|airliner|jet) is (.+)"),
     ("favourite_game", r"my favou?rite game is (.+)"),
     ("favourite_airline", r"my favou?rite airline is (.+)"),
     ("favourite_food", r"my favou?rite food is (.+)"),
@@ -125,7 +125,7 @@ def context_mode(text):
 
 _PROFILE_LABELS = {
     "name": r"(?:name|nickname|preferred name)",
-    "favourite_aircraft": r"favou?rite aircraft",
+    "favourite_aircraft": r"favou?rite (?:aircraft|(?:aero)?plane|airplane|airliner|jet)",
     "favourite_game": r"favou?rite game",
     "favourite_airline": r"favou?rite airline",
     "favourite_food": r"favou?rite food",
@@ -177,6 +177,12 @@ def corrected_preference(text, previous, profile):
 
 def relevant_profile(profile, query, *, casual=False):
     """Supply only directly related preferences, not a whole personal dossier."""
+    # Do not inject the speaker's personal facts into Dave-only preference questions.
+    # Mixed comparisons ("your favourite compared to mine") still get relevant data.
+    value = _plain(query).casefold().replace("’", "'")
+    if (re.search(r"\b(?:your|dave's) favou?rite\b", value)
+            and not re.search(r"\b(?:my|mine|our|ours)\b", value)):
+        return {}
     terms = set(re.findall(r"\w+", query.casefold()))
     result = {}
     for field, value in profile.items():
