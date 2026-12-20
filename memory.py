@@ -285,6 +285,31 @@ class ConversationMemory:
                 for _, user, reply in sorted(chosen)
                 for role, content in (("user", user), ("assistant", reply))]
 
+    def recall(self, key, topic):
+        """Explicit private retrieval across older history; never a verified fact.
+        Scan at most 5000 own turns and return at most five literal excerpts.
+        """
+        topic = " ".join(topic.split()).casefold()[:100]
+        if len(topic) < 3:
+            return []
+        with closing(self._connect()) as conn:
+            rows = conn.execute("""SELECT t.user_message FROM conversation_turns t
+                JOIN personal_profiles p USING(channel_id,user_id)
+                WHERE t.channel_id=? AND t.user_id=?
+                ORDER BY t.id DESC LIMIT 5000""", tuple(map(str,key))).fetchall()
+        excerpts = []
+        for i, (message,) in enumerate(rows):
+            if i and retract_joke(rows[i-1][0]):
+                continue
+            if (topic not in message.casefold() or extract_fact(message) or memory_request(message)
+                    or companion_declaration(message) or retract_joke(message)
+                    or context_mode(message) != "ordinary"):
+                continue
+            excerpts.append(" ".join(message.split())[:240])
+            if len(excerpts) == 5:
+                break
+        return excerpts
+
     def prompt_history(self, key, query, max_messages, *, factual=False, profile_enabled=False):
         """Separate unverified prior answers from user statements.
 

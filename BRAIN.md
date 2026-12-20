@@ -94,3 +94,8 @@ model replies are not authoritative facts. No storage schema change.
   an example of that") and local speed/distance arithmetic with constant-speed
   assumptions, plus additional unit aliases. Not suitable for operational
   aviation planning.
+
+## Dave 5.0
+See [DAVE5.md](DAVE5.md) for private older-history recall, opt-in second-pass
+review and spontaneous gaming banter, optional media commands, consent and
+resource limits, deployment and rollback.

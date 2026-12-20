@@ -9,6 +9,9 @@ import re
 from contextlib import suppress
 from collections import defaultdict, OrderedDict
 
+from intelligence import SpontaneousBanter, check_requested, checked_answer
+from media import MediaGate, enabled as media_enabled
+from media_commands import register as register_media
 from entertainment import ConversationGames, GroupQuiz
 from mentions import ExplicitMentions, parse_request
 from brain import DaveIdentity, local_reasoning, reasoning_instruction, referential_followup, joke_request, quick_joke
@@ -122,6 +125,10 @@ class DodgyDaveBot(commands.Bot):
         self.preload_task = None
         self.chat_errors = 0
         self.chat_replies = 0
+        self.media = MediaGate()
+        self.spontaneous = SpontaneousBanter()
+        self.checks = 0
+        self.check_failures = 0
 
         # Conversations persist on disk, isolated by channel and user.
         self.memory = ConversationMemory(MEMORY_DB_PATH)
@@ -138,7 +145,7 @@ class DodgyDaveBot(commands.Bot):
             timeout=aiohttp.ClientTimeout(total=INFERENCE_SETTINGS.timeout)
         )
         self.ai = OllamaClient(OLLAMA_URL, OLLAMA_MODEL, INFERENCE_SETTINGS)
-        log.info("Dave 4.4.1: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
+        log.info("Dave 5.0.0: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
                  OLLAMA_MODEL, INFERENCE_SETTINGS.context, INFERENCE_SETTINGS.concurrency,
                  INFERENCE_SETTINGS.timeout, INFERENCE_SETTINGS.gpu_layers, INFERENCE_SETTINGS.threads,
                  INFERENCE_SETTINGS.keep_alive)
@@ -270,6 +277,10 @@ class DodgyDaveBot(commands.Bot):
             named = re.match(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave(?:[,!: ]|$)", content, re.I)
             tagged = bool(bot_id and re.match(rf"^<@!?{bot_id}>", content))
             if not (named or tagged or reply_to_dave):
+                if media_enabled("DAVE_SPONTANEOUS"):
+                    banter = self.spontaneous.respond((message.channel.id, message.author.id), content)
+                    if banter:
+                        await message.reply(banter, mention_author=False, allowed_mentions=discord.AllowedMentions.none())
                 await self.process_commands(message)
                 return
             if tagged:
@@ -288,6 +299,8 @@ class DodgyDaveBot(commands.Bot):
         wait = COOLDOWN_SECONDS - (now - previous)
 
         boundary_reply = stop_banter_reply(content)
+        if boundary_reply:
+            self.spontaneous.set(user_key, False)
         mention_request = parse_request(content, self.user.id if self.user else 0)
         stopping_mentions = mention_request and mention_request[0] == "stop"
         if wait > 0 and boundary_reply is None and not stopping_mentions:
@@ -536,9 +549,17 @@ class DodgyDaveBot(commands.Bot):
                         async with message.channel.typing():
                             temperature = route_temperature(OLLAMA_MODEL, policy.temperature,
                                                             decision.mode, tone_intent)
+                            checking = check_requested(content, policy.intent, media_enabled("DAVE_AUTO_CHECK"))
                             reply = await ask_live(messages, temperature,
                                                    min(budget, MAX_GENERATION_TOKENS),
-                                                   show_progress if STREAM_REPLIES else None)
+                                                   show_progress if STREAM_REPLIES and not checking else None)
+                            if checking:
+                                try:
+                                    reply = await checked_answer(ask_ollama, messages, reply)
+                                    self.checks += 1
+                                except InferenceError:
+                                    self.check_failures += 1
+                                    reply += "\n(I couldn't complete the extra review.)"
                 else:
                     log.info("Chat route=%s (no inference)", "boundary_ack" if boundary_reply else "local_utility")
                 await self.deliver(message, user_key, reply, preview, delivery_limit)
@@ -786,6 +807,7 @@ async def forget(interaction: discord.Interaction, confirm: bool):
             bot.games.clear(key)
             bot.group_quiz.clear(key)
             bot.research_presentation.clear(key)
+            bot.spontaneous.set(key, False)
         await interaction.followup.send(
             f"Deleted {count} saved exchanges, your profile, events and reminders in this channel. "
             "This does not delete Discord messages or NAS backups.",
@@ -811,6 +833,7 @@ async def profile_command(interaction: discord.Interaction, enabled: bool):
             bot.games.clear(key)
             bot.group_quiz.clear(key)
             bot.research_presentation.clear(key)
+            bot.spontaneous.set(key, False)
     await interaction.followup.send(
         "Personal memory enabled here. Use /remember or tell me a simple preference. "
         "Relevant facts may appear in my public replies. Use /memories and /episodes to inspect, /profile false to disable. /episode saves an important event."
@@ -962,16 +985,38 @@ async def utility_command(interaction: discord.Interaction, question: str):
                                             ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
+@bot.tree.command(name="recall", description="Privately search your own older opted-in conversation history.")
+async def recall_command(interaction: discord.Interaction, topic: str):
+    key = (interaction.channel_id, interaction.user.id)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    async with bot.user_locks[key]:
+        active = await asyncio.to_thread(bot.memory.profile_enabled, key)
+        matches = await asyncio.to_thread(bot.memory.recall, key, topic) if active else []
+    answer = ("Older messages you wrote (not verified facts):\n" + "\n".join("- " + m for m in matches)
+              if matches else "No matching older messages." if active else "Enable /profile first.")
+    await interaction.followup.send(answer[:1900], ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+@bot.tree.command(name="spontaneous", description="Opt in or out of occasional local jokes about your own gaming chat.")
+async def spontaneous_command(interaction: discord.Interaction, enabled: bool):
+    key = (interaction.channel_id, interaction.user.id)
+    active = enabled and ADDRESS_ONLY and media_enabled("DAVE_SPONTANEOUS")
+    bot.spontaneous.set(key, active)
+    await interaction.response.send_message("Occasional gaming banter enabled until restart." if active else
+        "Spontaneous banter disabled for you (requires server opt-in and address-only mode).", ephemeral=True)
+
+register_media(bot, ask_ollama, IDENTITY, COMPLAINT_CHANNEL_ID)
+
 @bot.tree.command(name="health", description="View non-sensitive bot performance and uptime.")
 async def health_command(interaction: discord.Interaction):
     ai = bot.ai
     uptime = int(time.monotonic() - bot.started_at)
     rss_mib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
-    text = (f"Dave 4.4.1 | uptime {uptime//3600}h {(uptime%3600)//60}m\n"
+    text = (f"Dave 5.0.0 | uptime {uptime//3600}h {(uptime%3600)//60}m\n"
             f"Bot peak resident RAM {rss_mib:.1f} MiB (excludes Ollama) | "
             f"Chat replies {bot.chat_replies}, errors {bot.chat_errors}\n"
             f"Inference admitted {ai._admitted if ai else 0} | last generation {ai.last_rate if ai else 0:.2f} tok/s\n"
             f"Inference completions {ai.completed if ai else 0}, recorded failures {ai.failures if ai else 0}\n"
+            f"Self-reviews {bot.checks}, incomplete {bot.check_failures} | Media completed {bot.media.completed}, failed {bot.media.failed}\n"
             f"Research lookups {bot.research.lookups}, cached {bot.research.cache_hits} | "
             f"Reminder worker {'running' if bot.reminder_task and not bot.reminder_task.done() else 'stopped'}")
     await interaction.response.send_message(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
@@ -988,7 +1033,7 @@ async def health_command(interaction: discord.Interaction):
 async def botstatus(interaction: discord.Interaction):
 
     await interaction.response.send_message(
-        f"Dodgy Dave 4.4.1 is online. "
+        f"Dodgy Dave 5.0.0 is online. "
         f"AI endpoint: `{OLLAMA_URL}` | "
         f"Model: `{OLLAMA_MODEL}` | "
         f"Context: {INFERENCE_SETTINGS.context} tokens | "
