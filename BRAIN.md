@@ -1,0 +1,55 @@
+# Dodgy Dave 4.4.0: brain and personality upgrade
+
+Dave's default fictional character is a gay British chav lad (he/him), the
+self-appointed Minister for Common Sense. He uses natural British street slang,
+quick comebacks and dry humour in casual chat, and switches to clear, serious
+language for factual, technical, supportive or mathematical answers. The
+character is fictional: Dave is an AI without actual sexuality or lived
+experiences. The existing personal banter preferences and house jokes remain.
+
+## Test prompts
+
+- Dave, who are you?
+- Dave, what do you identify as?
+- Dave, are you gay?
+- Dave, what are your pronouns?
+- How many Rs are in strawberry?
+- Calculate the mean of 3, 4 and 8 (or ask "average of 3, 4 and 8").
+- What is 17 times 6?
+- Is 97 prime?
+- What is the percentage increase from 50 to 75?
+- Logic puzzle: All A are B. No B are C. Can A be C?
+- Dave, write a Python script that counts files in a folder.
+- Dave, tell me a joke.
+- Dave, quiz me.
+
+The local tools calculate answers from the inputs, rather than remembering the
+examples. Exact matching keeps compound requests with the model instead of
+silently discarding parts. Logic and technical requests get a low-temperature
+reasoning route with explicit verification and assumptions, not an extra
+inference pass. Generic new topics don't inherit unrelated answers; direct
+referential follow-ups can use the previous answer as unverified context.
+There are 16 new fast, varied jokes and 12 new quiz questions.
+
+## Configuration
+
+Defaults work with existing TrueNAS configuration and require no model download,
+database migration or higher hardware requirements. Longer technical answers
+may take longer to generate on the existing CPU. Optional administrator settings:
+
+- DAVE_GENDER: male (default), female, nonbinary, ai
+- DAVE_ORIENTATION: gay (default), straight, bisexual, pansexual, asexual, queer, unspecified
+- DAVE_INSTANT_BANTER: true enables fast jokes, false leaves jokes to the model.
+
+Ordinary Discord users cannot change the configured character via chat. Exact
+identity questions use a deterministic reply. Free-form model responses are
+still probabilistic. Unrecognised requests go through the existing conversational
+or research pipeline. Research remains opt-in and unchanged by this upgrade;
+only enable external providers after informing the server's users.
+
+No model is retrained: Dave's accuracy is improved by local calculation tools,
+better routing and prompts, but open-ended answers still depend on the configured
+Ollama model. He should acknowledge uncertainty, missing information, and the
+lack of live sources instead of inventing answers. No claim of universal accuracy
+or unlimited knowledge is made. Live Discord/Ollama testing is required after
+deployment.

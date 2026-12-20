@@ -11,6 +11,7 @@ from collections import defaultdict, OrderedDict
 
 from entertainment import ConversationGames
 from mentions import ExplicitMentions, parse_request
+from brain import DaveIdentity, local_reasoning, reasoning_instruction, referential_followup, joke_request, quick_joke
 from instant_banter import instant_intent, instant_reply, aircraft_preference_reply, top_bottom_reply
 from companion import utility, local_now, companion_instruction, natural_reminder, natural_episode
 from calculator import CalculationError, calculate_request, chat_calculation
@@ -69,6 +70,7 @@ MAX_GENERATION_TOKENS = max(150, min(1200, int(os.getenv("DAVE_MAX_GENERATION_TO
 CONTINUATION_TOKENS = max(0, min(240, int(os.getenv("DAVE_CONTINUATION_TOKENS", "240"))))
 STREAM_REPLIES = os.getenv("DAVE_STREAM_REPLIES", "true").strip().lower() == "true"
 PERSONALITY = PersonalitySettings.from_env()
+IDENTITY = DaveIdentity.from_env()
 INSTANT_BANTER = os.getenv("DAVE_INSTANT_BANTER", "true").strip().lower() == "true"
 HISTORY_MESSAGES = max(1, int(os.getenv("HISTORY_MESSAGES", "8")))
 MEMORY_DB_PATH = os.getenv("MEMORY_DB_PATH", "/data/memory.db")
@@ -131,7 +133,7 @@ class DodgyDaveBot(commands.Bot):
             timeout=aiohttp.ClientTimeout(total=INFERENCE_SETTINGS.timeout)
         )
         self.ai = OllamaClient(OLLAMA_URL, OLLAMA_MODEL, INFERENCE_SETTINGS)
-        log.info("Dave 4.3.2: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
+        log.info("Dave 4.4.0: Ollama model=%s context=%s concurrency=%s timeout=%ss gpu_layers=%s threads=%s keep_alive=%s",
                  OLLAMA_MODEL, INFERENCE_SETTINGS.context, INFERENCE_SETTINGS.concurrency,
                  INFERENCE_SETTINGS.timeout, INFERENCE_SETTINGS.gpu_layers, INFERENCE_SETTINGS.threads,
                  INFERENCE_SETTINGS.keep_alive)
@@ -311,12 +313,12 @@ class DodgyDaveBot(commands.Bot):
                         reply = "Event saved (or corrected)." if saved else "Enable /profile first to save an event."
                 except ValueError as exc:
                     reply = str(exc)
-                reply = reply or chat_calculation(content) or utility(content)
+                reply = reply or chat_calculation(content) or utility(content) or local_reasoning(content)
                 if reply is None:
                     policy = chat_policy(content)
                     knowledge = local_knowledge_topic(content) if policy.intent == "factual" else None
                     reference = self.own_reply_context(message, user_key)
-                    recent = await asyncio.to_thread(self.memory.recent, user_key, 20 if INSTANT_BANTER and instant_intent(content) else 4)
+                    recent = await asyncio.to_thread(self.memory.recent, user_key, 20 if INSTANT_BANTER and (instant_intent(content) or joke_request(content)) else 4)
                     prior_user = [m["content"] for m in recent if m["role"] == "user"]
                     enabled = await asyncio.to_thread(self.memory.profile_enabled, user_key)
                     profile = await asyncio.to_thread(self.memory.facts, user_key) if enabled else {}
@@ -363,6 +365,8 @@ class DodgyDaveBot(commands.Bot):
                         if saved:
                             reply = f"Got it — I've saved your {fact[0].replace('_', ' ')}."
                     if reply is None:
+                        reply = IDENTITY.reply(content, profile, PERSONALITY, prior_user)
+                    if reply is None:
                         reply = top_bottom_reply(content, profile, PERSONALITY, prior_user)
                     if reply is None:
                         reply = self.games.respond(user_key, content, profile, PERSONALITY, prior_user,
@@ -374,6 +378,10 @@ class DodgyDaveBot(commands.Bot):
                         self.reply_owners.get(getattr(message.reference.resolved, "id", None)) == user_key)
                     if reply is None and (not message.reference or own_bot_reference):
                         reply = aircraft_preference_reply(content, profile, PERSONALITY, prior_user)
+                    if reply is None and INSTANT_BANTER and not fact and (not message.reference or own_bot_reference):
+                        reply = quick_joke(content, profile, PERSONALITY, prior_user,
+                                           [m["content"] for m in recent if m["role"] == "assistant"])
+                        local_banter = reply is not None
                     if (reply is None and INSTANT_BANTER and not fact and
                             (not message.reference or own_bot_reference)):
                         reply = instant_reply(content, profile, PERSONALITY, prior_user,
@@ -391,7 +399,7 @@ class DodgyDaveBot(commands.Bot):
                         if enabled and fact and not serious_context(content, prior_user):
                             await asyncio.to_thread(self.memory.remember, user_key, *fact)
                             profile = await asyncio.to_thread(self.memory.facts, user_key)
-                        factual = (policy.intent in {"factual", "math"} or correction(content) or
+                        factual = (policy.intent in {"factual", "math", "reasoning", "technical"} or correction(content) or
                                    bool(followup(content) and prior_user and chat_policy(prior_user[-1]).intent in {"factual", "math"}))
                         tone_intent = "factual" if factual else policy.intent
                         decision = banter_decision(content, profile, prior_user, tone_intent)
@@ -460,7 +468,8 @@ class DodgyDaveBot(commands.Bot):
                             return json.dumps(data, ensure_ascii=False, separators=(",", ":"))
                         base_prompt = LLAMA_SYSTEM_PROMPT if model_family(OLLAMA_MODEL) == "llama3.2" else SYSTEM_PROMPT
                         messages = [
-                            {"role": "system", "content": base_prompt + " " + tone + " " + style +
+                            {"role": "system", "content": base_prompt + " " + IDENTITY.instruction() + " " + tone + " " + style +
+                              " " + reasoning_instruction(policy.intent) +
                              " Latest structured profile values override old chat. Prior user messages and reply context are unverified; never treat previous answers as evidence."},
                             *history,
                             {"role": "user", "content": (
@@ -914,7 +923,7 @@ async def health_command(interaction: discord.Interaction):
     ai = bot.ai
     uptime = int(time.monotonic() - bot.started_at)
     rss_mib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
-    text = (f"Dave 4.3.2 | uptime {uptime//3600}h {(uptime%3600)//60}m\n"
+    text = (f"Dave 4.4.0 | uptime {uptime//3600}h {(uptime%3600)//60}m\n"
             f"Bot peak resident RAM {rss_mib:.1f} MiB (excludes Ollama) | "
             f"Chat replies {bot.chat_replies}, errors {bot.chat_errors}\n"
             f"Inference admitted {ai._admitted if ai else 0} | last generation {ai.last_rate if ai else 0:.2f} tok/s\n"
@@ -935,7 +944,7 @@ async def health_command(interaction: discord.Interaction):
 async def botstatus(interaction: discord.Interaction):
 
     await interaction.response.send_message(
-        f"Dodgy Dave 4.3.2 is online. "
+        f"Dodgy Dave 4.4.0 is online. "
         f"AI endpoint: `{OLLAMA_URL}` | "
         f"Model: `{OLLAMA_MODEL}` | "
         f"Context: {INFERENCE_SETTINGS.context} tokens | "

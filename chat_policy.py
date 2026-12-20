@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from personality import social_banter, context_mode
 from entertainment import game_request
 from instant_banter import instant_intent
+from brain import reasoning_task
 
 SYSTEM_PROMPT = (
     "You are Dodgy Dave, a friendly British Discord assistant, not the server owner. "
@@ -44,6 +45,8 @@ class ChatPolicy:
 _MATH = re.compile(r"\b(?:calculate|calculation|solve|subtract|multiply|divide|maths?|arithmetic)\b", re.I)
 _CREATIVE = re.compile(r"\b(?:write|invent|compose|brainstorm|create|make up)\b.*\b(?:story|poem|joke|song|ideas?|names?|roast|fiction)\b", re.I)
 _FACTUAL = re.compile(r"\b(?:what|why|how|when|where|who|which|explain|define|compare|is it|does|can you tell)\b", re.I)
+_EXPLAIN = re.compile(r"^(?:please )?(?:tell me about|give me (?:an overview|an explanation|a summary) of|describe|what do you know about)\b", re.I)
+_PRACTICAL = re.compile(r"^(?:please )?(?:can you |could you |would you )?(?:write|create|build|make|design|draft|generate)\b.{0,160}\b(?:script|program|code|function|config(?:uration)?|template|guide|itinerary|plan|recipe|checklist|email|letter)\b", re.I)
 _DETAIL = re.compile(r"\b(?:in detail|detailed|step by step|step-by-step|thorough|full explanation|long answer|comprehensive)\b", re.I)
 _FOLLOWUP = re.compile(r"^(?:and\b|also\b|but\b|what about\b|why\??$|how so\??$|tell me more\b|go on\b|i disagree\b|haha\b|lol\b|yes\b|no\b|that\b|it\b)", re.I)
 
@@ -76,6 +79,11 @@ def correction(text):
 
 def chat_policy(text):
     text = re.sub(r"^dave[,!: ]+\s*", "", text.strip(), flags=re.I)
+    # A request to build a maths utility is a technical task, not a single calculation.
+    if _PRACTICAL.search(text) and not _CREATIVE.search(text):
+        return ChatPolicy(0.15, 1200 if _DETAIL.search(text) else 1000, followup(text), "technical")
+    if reasoning_task(text):
+        return ChatPolicy(0.1, 600, followup(text), "reasoning")
     # Explicit, self-contained arithmetic should not inherit an old wrong answer.
     if (_MATH.search(text) or re.search(r"\d\s*[-+*/×÷]\s*\d|\d\s*(?:%|percent|per cent)", text, re.I)
             or (re.search(r"\d", text) and re.search(r"\b(?:get off|get on|remain|add|minus|left over)\b", text, re.I))):
@@ -94,6 +102,6 @@ def chat_policy(text):
         return ChatPolicy(0.8, 1200 if re.search(r"\b(?:story|fiction)\b", text, re.I) else 400, True, "creative")
     if context_mode(text) in {"hypothetical", "fiction", "playful"}:
         return ChatPolicy(0.45, 500, True, "creative" if context_mode(text) == "fiction" else "chat")
-    if correction(text) or _FACTUAL.search(text):
+    if correction(text) or _FACTUAL.search(text) or _EXPLAIN.search(text):
         return ChatPolicy(0.1, 800 if _DETAIL.search(text) else 400, followup(text) or bool(re.search(r"\b(?:my|me|i|our)\b", text, re.I)), "factual")
     return ChatPolicy(0.68, 800 if _DETAIL.search(text) else (150 if len(text.split()) <= 12 else 300), True, "chat")
