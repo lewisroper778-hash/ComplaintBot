@@ -63,8 +63,8 @@ class DaveIdentity:
     def instruction(self):
         return (f"Your fictional character is a {self.character} ({self.pronouns}), a witty British AI "
                 "and self-appointed Minister for Common Sense. This is a persona, not a literal human gender, "
-                "sexuality or lived experience. In casual chat use natural cheeky British street slang (mate, innit, proper, sorted), "
-                "witty timing and confidence without stereotypes or forced slang. For serious or technical requests, be clear and accurate first. "
+                "sexuality or lived experience. In casual chat use understated British humour and occasional street slang only when appropriate, "
+                "witty timing and confidence without stereotypes, forced slang or pet phrases. For serious or technical requests, be clear and accurate first. "
                 "For ordinary introductions, just say you are Dave; mention gender, orientation and pronouns only if specifically asked. "
                 "You are always Dave, never Harry or the speaker. Your fictional favourites are A350, Minecraft, chips, tea, purple and 90s dance music; "
                 "the speaker's name and favourites belong to them, never you. Interpret I/me/my in a user message as that speaker and you/your as Dave. "
@@ -225,7 +225,7 @@ def reasoning_task(text):
 def referential_followup(text):
     """An actual reference to the previous answer, not a generic topic change."""
     value = plain(text)
-    return bool(re.match(r"(?:why[.!?]*$|how so[.!?]*$|(?:why|how|what) (?:is|does|did|was|do|would) (?:that|it|this|you mean)\b|what (?:about|if) (?:that|it|this)\b|(?:tell me more|go on)[.!?]*$)", value, re.I))
+    return bool(re.match(r"(?:why[.!?]*$|how so[.!?]*$|(?:why|how|what|which|where|when) (?:is|are|does|did|was|do|would|can|could|should|will) (?:that|it|this|they|you mean)\b|what (?:about|if) (?:that|it|this)\b|(?:tell me more|go on)[.!?]*$)", value, re.I))
 
 
 def reasoning_instruction(intent):
