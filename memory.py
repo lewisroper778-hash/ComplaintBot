@@ -7,8 +7,9 @@ from companion import episode_text, reminder_text
 from contextlib import closing
 from pathlib import Path
 
-from adaptive import safe_memory, similarity
+from adaptive import safe_memory, similarity, PRIVATE
 from conversation import FILLERS
+from natural_learning import research_cache_key, sourced_receipt
 from learning import Entry, MAX_NOTES, MAX_IMPORT_BATCH, parse_line, safe_value, explicit_save
 from chat_policy import followup
 from personality import valid_fact, FIELDS, extract_fact, context_mode, memory_request, retract_joke
@@ -93,9 +94,119 @@ class ConversationMemory:
                 channel_id TEXT NOT NULL, user_id TEXT NOT NULL, field TEXT NOT NULL,
                 PRIMARY KEY(channel_id,user_id,field))""")
             conn.execute("""CREATE TABLE IF NOT EXISTS speech_choices (channel_id TEXT NOT NULL, user_id TEXT NOT NULL, phrase TEXT NOT NULL, PRIMARY KEY(channel_id,user_id,phrase))""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS morning_subscriptions (
+                user_id TEXT PRIMARY KEY, channel_id TEXT NOT NULL)""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS morning_deliveries (
+                user_id TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY(user_id,day))""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS learning_feedback (
+                turn_id INTEGER PRIMARY KEY, channel_id TEXT NOT NULL, user_id TEXT NOT NULL,
+                rating TEXT NOT NULL CHECK(rating IN ('positive','negative')))""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS research_receipts (channel_id TEXT NOT NULL,user_id TEXT NOT NULL,query TEXT NOT NULL,answer TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(channel_id,user_id,query))""")
+            conn.execute("CREATE INDEX IF NOT EXISTS feedback_scope ON learning_feedback(channel_id,user_id,turn_id)")
             conn.execute("CREATE INDEX IF NOT EXISTS reminder_due ON companion_reminders(status,due_at)")
             # An interrupted DM has unknown delivery state; don't resend it blindly.
             conn.execute("UPDATE companion_reminders SET status='failed' WHERE status='sending'")
+
+    def cache_research(self,key,query,answer,now=None):
+        normalized=research_cache_key(query)
+        if not normalized or not sourced_receipt(answer):
+            return False
+        scope=tuple(map(str,key)); now=int(time.time() if now is None else now)
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not self._consented(conn,scope):
+                return False
+            conn.execute("DELETE FROM research_receipts WHERE created<?",(now-3600,))
+            conn.execute("INSERT OR REPLACE INTO research_receipts VALUES (?,?,?,?,?)",(*scope,normalized,answer,now))
+            conn.execute("""DELETE FROM research_receipts WHERE channel_id=? AND user_id=? AND query NOT IN
+                (SELECT query FROM research_receipts WHERE channel_id=? AND user_id=? ORDER BY created DESC,query LIMIT 20)""",(*scope,*scope))
+            return True
+
+    def cached_research(self,key,query,now=None):
+        normalized=research_cache_key(query)
+        if not normalized:
+            return None
+        now=int(time.time() if now is None else now)
+        with closing(self._connect()) as conn:
+            scope=tuple(map(str,key))
+            if not self._consented(conn,scope):
+                return None
+            row=conn.execute("SELECT answer FROM research_receipts WHERE channel_id=? AND user_id=? AND query=? AND created BETWEEN ? AND ?",(*scope,normalized,now-3600,now)).fetchone()
+            return row[0] if row and sourced_receipt(row[0]) else None
+
+    def optimize(self):
+        with closing(self._connect()) as conn, conn:
+            conn.execute("PRAGMA optimize")
+
+    def set_morning(self, key, enabled):
+        scope = tuple(map(str,key))
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if enabled:
+                if not self._consented(conn, scope):
+                    return False
+                conn.execute("INSERT OR REPLACE INTO morning_subscriptions(user_id,channel_id) VALUES (?,?)",(scope[1],scope[0]))
+            else:
+                conn.execute("DELETE FROM morning_subscriptions WHERE user_id=?",(scope[1],))
+            return True
+
+    def morning_candidates(self, day, limit=10):
+        with closing(self._connect()) as conn, conn:
+            conn.execute("DELETE FROM morning_deliveries WHERE day < date(?, '-7 days')",(day,))
+            return conn.execute("""SELECT s.channel_id,s.user_id FROM morning_subscriptions s
+                JOIN personal_profiles p USING(channel_id,user_id)
+                WHERE NOT EXISTS (SELECT 1 FROM morning_deliveries d WHERE d.user_id=s.user_id AND d.day=?)
+                AND NOT EXISTS (SELECT 1 FROM memory_choices c WHERE c.channel_id=s.channel_id AND c.user_id=s.user_id AND c.enabled=0)
+                ORDER BY s.user_id LIMIT ?""",(day,limit)).fetchall()
+
+    def claim_morning(self, key, day):
+        scope=tuple(map(str,key))
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not self._consented(conn,scope) or not conn.execute(
+                "SELECT 1 FROM morning_subscriptions WHERE channel_id=? AND user_id=?",scope).fetchone():
+                return False
+            return bool(conn.execute("INSERT OR IGNORE INTO morning_deliveries VALUES (?,?)",(scope[1],day)).rowcount)
+
+    def rate_last(self, key, rating):
+        if rating not in ("positive","negative"):
+            return False
+        scope=tuple(map(str,key))
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not self._consented(conn,scope):
+                return False
+            row=conn.execute("SELECT id FROM conversation_turns WHERE channel_id=? AND user_id=? ORDER BY id DESC LIMIT 1",scope).fetchone()
+            if row:
+                conn.execute("INSERT OR REPLACE INTO learning_feedback VALUES (?,?,?,?)",(row[0],*scope,rating))
+            return bool(row)
+
+    def learning_examples(self, key, query):
+        if not self.profile_enabled(key) or not safe_memory(query):
+            return []
+        with closing(self._connect()) as conn:
+            rows=conn.execute("""SELECT t.user_message,t.assistant_message,f.rating FROM learning_feedback f
+                JOIN conversation_turns t ON t.id=f.turn_id AND t.channel_id=f.channel_id AND t.user_id=f.user_id
+                WHERE f.channel_id=? AND f.user_id=? AND NOT EXISTS (SELECT 1 FROM memory_choices c WHERE c.channel_id=f.channel_id AND c.user_id=f.user_id AND c.enabled=0) ORDER BY f.turn_id DESC LIMIT 100""",tuple(map(str,key))).fetchall()
+        return [{"question":q[:160],"answer_unverified":a[:220],"feedback":r} for q,a,r in rows
+                if safe_memory(q) and safe_memory(a) and similarity(q,query)>=.35
+                and not extract_fact(q) and not memory_request(q) and not explicit_save(q)
+                and not companion_declaration(q) and context_mode(q)=="ordinary"][:2]
+
+    def forget_last(self, key):
+        scope=tuple(map(str,key))
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row=conn.execute("SELECT id,user_message FROM conversation_turns WHERE channel_id=? AND user_id=? ORDER BY id DESC LIMIT 1",scope).fetchone()
+            if not row:
+                return False
+            fact=extract_fact(row[1])
+            if fact:
+                conn.execute("DELETE FROM personal_facts WHERE channel_id=? AND user_id=? AND field=? AND value=?",(*scope,*fact))
+                conn.execute("INSERT OR IGNORE INTO memory_recovery_exclusions VALUES (?,?,?)",(*scope,fact[0]))
+            conn.execute("DELETE FROM learning_feedback WHERE turn_id=?",(row[0],))
+            conn.execute("DELETE FROM conversation_turns WHERE id=?",(row[0],))
+            return True
 
     def save_episode(self, key, topic, detail):
         topic, detail = episode_text(topic, detail)
@@ -274,6 +385,9 @@ class ConversationMemory:
                 conn.execute("DELETE FROM quiz_totals WHERE channel_id=? AND user_id=?",scope)
                 conn.execute("DELETE FROM banter_choices WHERE channel_id=? AND user_id=?",scope)
                 conn.execute("DELETE FROM speech_choices WHERE channel_id=? AND user_id=?",scope)
+                conn.execute("DELETE FROM morning_subscriptions WHERE channel_id=? AND user_id=?",scope)
+                conn.execute("DELETE FROM learning_feedback WHERE channel_id=? AND user_id=?",scope)
+                conn.execute("DELETE FROM research_receipts WHERE channel_id=? AND user_id=?",scope)
                 conn.execute("DELETE FROM companion_episodes WHERE channel_id=? AND user_id=?", scope)
                 conn.execute("DELETE FROM personal_facts WHERE channel_id=? AND user_id=?", scope)
                 conn.execute("DELETE FROM personal_profiles WHERE channel_id=? AND user_id=?", scope)
@@ -554,9 +668,16 @@ class ConversationMemory:
         return history, user_context
 
     def append(self, key, user_message, assistant_message):
-        if self.automatic and (not self.profile_enabled(key) or self.opted_out(key)
-                               or not safe_memory(user_message) or not safe_memory(assistant_message)):
-            return
+        if self.automatic:
+            if (not self.profile_enabled(key) or self.opted_out(key)
+                or not isinstance(user_message,str) or not isinstance(assistant_message,str)
+                or len(user_message)>1200 or len(assistant_message)>10000
+                or PRIVATE.search(user_message) or PRIVATE.search(assistant_message)):
+                return
+            # Preserve bounded excerpts of lengthy safe answers; check the entire
+            # original for sensitive material before truncating.
+            user_message = user_message if len(user_message)<=600 else user_message[:586]+" [excerpt]"
+            assistant_message = assistant_message if len(assistant_message)<=600 else assistant_message[:586]+" [excerpt]"
         with closing(self._connect()) as conn, conn:
             if self.automatic:
                 conn.execute("BEGIN IMMEDIATE")
@@ -587,6 +708,9 @@ class ConversationMemory:
             conn.execute("DELETE FROM quiz_totals WHERE channel_id=? AND user_id=?",scope)
             conn.execute("DELETE FROM banter_choices WHERE channel_id=? AND user_id=?",scope)
             conn.execute("DELETE FROM speech_choices WHERE channel_id=? AND user_id=?",scope)
+            conn.execute("DELETE FROM morning_subscriptions WHERE channel_id=? AND user_id=?",scope)
+            conn.execute("DELETE FROM learning_feedback WHERE channel_id=? AND user_id=?",scope)
+            conn.execute("DELETE FROM research_receipts WHERE channel_id=? AND user_id=?",scope)
             conn.execute("DELETE FROM companion_episodes WHERE channel_id=? AND user_id=?", scope)
             conn.execute("DELETE FROM companion_reminders WHERE channel_id=? AND user_id=?", scope)
             conn.execute("DELETE FROM personal_facts WHERE channel_id=? AND user_id=?", scope)

@@ -80,6 +80,8 @@ def correction(text):
 
 def chat_policy(text):
     text = re.sub(r"^dave[,!: ]+\s*", "", text.strip(), flags=re.I)
+    # Route common chat typos without rewriting the original model input.
+    text = re.sub(r"^(whats|waht|whta|wot|hwo|hw|wyh)\b",lambda m: {"whats":"what is","waht":"what","whta":"what","wot":"what","hwo":"how","hw":"how","wyh":"why"}[m[0].lower()],text,flags=re.I)
     # A request to build a maths utility is a technical task, not a single calculation.
     if _PRACTICAL.search(text) and not _CREATIVE.search(text):
         return ChatPolicy(0.15, 1200 if _DETAIL.search(text) else 1000, followup(text), "technical")
