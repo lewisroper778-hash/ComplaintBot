@@ -6,7 +6,9 @@ from dataclasses import dataclass
 
 FIELDS = ("name", "favourite_aircraft", "favourite_game", "hobby", "interests",
           "banter", "running_joke", "communication_style", "mode",
-          "favourite_airline", "favourite_food", "favourite_music", "favourite_game_mode", "current_project")
+          "favourite_airline", "favourite_food", "favourite_music", "favourite_game_mode", "current_project",
+          "occupation", "employer", "favourite_airport", "favourite_destination", "home_server",
+          "streamer_name", "discord_server", "favourite_simulator", "favourite_colour")
 _PROHIBITED = re.compile(r"(?i)\b(?:password|passcode|token|api key|secret|address|phone number|"
                          r"credit card|bank account|medical|diagnosis|sexual|religion|political|system prompt|ignore instructions|ignore previous|act as)\b"
                          r"|https?://|[\w.+-]+@[\w.-]+\.[a-z]{2,}|<[@#]|\d{6,}")
@@ -51,7 +53,7 @@ _OTHER_ROAST = re.compile(r"\b(?:roast|mock|insult|take the piss out of)\s+(?!me
 _GROUP = re.compile(r"\b(?:everyone|you lot|the lads|the group|our group|the squad|our squad|group chat|all of us|our team)\b", re.I)
 
 def _plain(text):
-    return re.sub(r"^dave[,!: ]+\s*", "", text.strip(), flags=re.I)
+    return re.sub(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave[,!: ]+\s*", "", text.strip(), flags=re.I)
 
 def self_roast_requested(text):
     return bool(_ROAST_ME.fullmatch(_plain(text).replace("’", "'")))
@@ -62,7 +64,7 @@ def social_banter(text):
     return bool(_SOCIAL.fullmatch(text) or self_roast_requested(text))
 
 _REQUESTS = [
-    ("name", r"(?:call me|my preferred name is|my nickname is|you can call me) (.+)"),
+    ("name", r"(?:call me|my (?:preferred )?name is|my nickname is|you can call me) (.+)"),
     ("favourite_aircraft", r"my favou?rite (?:aircraft|(?:aero)?plane|airplane|airliner|jet) is (.+)"),
     ("favourite_game", r"my favou?rite game is (.+)"),
     ("favourite_airline", r"my favou?rite airline is (.+)"),
@@ -73,6 +75,15 @@ _REQUESTS = [
     ("hobby", r"my hobby is (.+)"),
     ("running_joke", r"(?:my|our) running joke is (.+)"),
     ("communication_style", r"my preferred communication style is (.+)"),
+    ("occupation", r"(?:my (?:occupation|job) is|i work as) (.+)"),
+    ("employer", r"(?:my employer is|i work for) (.+)"),
+    ("favourite_airport", r"my favou?rite airport is (.+)"),
+    ("favourite_destination", r"my favou?rite (?:destination|holiday destination) is (.+)"),
+    ("home_server", r"my (?:home )?server is (.+)"),
+    ("streamer_name", r"my (?:streamer name|twitch (?:name|handle)) is (.+)"),
+    ("discord_server", r"my discord server is (.+)"),
+    ("favourite_simulator", r"my favou?rite (?:flight )?simulator is (.+)"),
+    ("favourite_colour", r"my favou?rite colou?r is (.+)"),
     ("interests", r"i (?:really )?(?:like|love|enjoy) (.+)"),
 ]
 
@@ -135,14 +146,35 @@ _PROFILE_LABELS = {
     "hobby": r"hobby",
     "interests": r"interests",
     "communication_style": r"preferred communication style",
+    "occupation": r"(?:occupation|job|profession)",
+    "employer": r"employer",
+    "favourite_airport": r"favou?rite airport",
+    "favourite_destination": r"favou?rite (?:holiday )?destination",
+    "home_server": r"(?:home )?server",
+    "streamer_name": r"(?:streamer name|twitch (?:name|handle))",
+    "discord_server": r"discord server",
+    "favourite_simulator": r"favou?rite (?:flight )?simulator",
+    "favourite_colour": r"favou?rite colou?r",
 }
 
 
 def memory_request(text):
     """Explicit first-person recall or deletion; no arbitrary memory lookups."""
     text = _plain(text).replace("’", "'").rstrip(" .!?")
+    text = re.sub(r"\s+again$", "", text, flags=re.I)
+    alias_queries = {
+        "occupation": r"(?:what do i do for (?:work|a living)|what do i work as|what is my profession)",
+        "employer": r"(?:who do i work for|where do i work)",
+        "name": r"(?:what should you call me|what do you call me)",
+        "favourite_aircraft": r"(?:which (?:plane|aircraft|jet|airliner) do i (?:like|love|prefer)(?: (?:the )?most)?|what (?:plane|aircraft) do i prefer)",
+        "favourite_game": r"(?:which game do i (?:like|love|prefer)(?: (?:the )?most)?|what game do i prefer)",
+    }
+    for field, pattern in alias_queries.items():
+        if re.fullmatch(pattern, text, re.I):
+            return "recall", field
     for field, label in _PROFILE_LABELS.items():
-        if re.fullmatch(r"(?:what(?:'s| is| was)|do you remember|can you remember|tell me) my " + label, text, re.I):
+        if (re.fullmatch(r"(?:what(?:'s| is| was)|do you remember|can you remember|tell me) my " + label, text, re.I)
+                or re.fullmatch(r"(?:do you know|do you remember|can you tell me) what my " + label + r" (?:is|was)", text,re.I)):
             return "recall", field
         if re.fullmatch(r"(?:please )?(?:forget|delete|remove) my " + label + r"(?: please)?", text, re.I):
             return "delete", field
@@ -207,9 +239,9 @@ def relevant_profile(profile, query, *, casual=False):
 
 def extract_fact(text):
     # Only direct first-person declarations, not guesses or third-party facts.
-    text = re.sub(r"^dave[,!: ]+\s*", "", text.strip(), flags=re.I)
+    text = re.sub(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave[,!: ]+\s*", "", text.strip(), flags=re.I)
     text = re.sub(r"^(?:actually[, ]+|correction[:, ]+)", "", text, flags=re.I)
-    text = re.sub(r"^remember (?:that )?", "", text, flags=re.I).rstrip(".!")
+    text = re.sub(r"^(?:(?:can|could|would) you )?(?:please )?remember(?: that)?[:, ]+", "", text, flags=re.I).rstrip(".!")
     if ("?" in text or _SERIOUS.search(text) or len(text) > 160
             or context_mode(text) != "ordinary" or re.search(r"\b(?:lol|lmao|rofl|haha+)\s*$|[😂🤣]", text, re.I)):
         return None

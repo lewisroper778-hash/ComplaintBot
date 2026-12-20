@@ -8,6 +8,7 @@ from contextlib import closing
 from pathlib import Path
 
 from adaptive import safe_memory, similarity
+from learning import Entry, MAX_NOTES, MAX_IMPORT_BATCH, parse_line, safe_value, explicit_save
 from chat_policy import followup
 from personality import valid_fact, FIELDS, extract_fact, context_mode, memory_request, retract_joke
 
@@ -87,6 +88,9 @@ class ConversationMemory:
                 id INTEGER PRIMARY KEY AUTOINCREMENT, channel_id TEXT NOT NULL,
                 user_id TEXT NOT NULL, detail TEXT NOT NULL, due_at INTEGER NOT NULL,
                 status TEXT NOT NULL DEFAULT 'pending')""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS memory_recovery_exclusions (
+                channel_id TEXT NOT NULL, user_id TEXT NOT NULL, field TEXT NOT NULL,
+                PRIMARY KEY(channel_id,user_id,field))""")
             conn.execute("CREATE INDEX IF NOT EXISTS reminder_due ON companion_reminders(status,due_at)")
             # An interrupted DM has unknown delivery state; don't resend it blindly.
             conn.execute("UPDATE companion_reminders SET status='failed' WHERE status='sending'")
@@ -98,7 +102,7 @@ class ConversationMemory:
         scope = tuple(map(str, key))
         with closing(self._connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
-            if not conn.execute("SELECT 1 FROM personal_profiles WHERE channel_id=? AND user_id=?", scope).fetchone():
+            if not self._consented(conn, scope):
                 return False
             existing = conn.execute("SELECT 1 FROM companion_episodes WHERE channel_id=? AND user_id=? AND topic=?", (*scope, topic.casefold())).fetchone()
             count = conn.execute("SELECT COUNT(*) FROM companion_episodes WHERE channel_id=? AND user_id=?", scope).fetchone()[0]
@@ -113,7 +117,9 @@ class ConversationMemory:
         with closing(self._connect()) as conn:
             rows = conn.execute("""SELECT e.topic,e.detail,e.updated_at FROM companion_episodes e
                 JOIN personal_profiles p USING(channel_id,user_id)
-                WHERE e.channel_id=? AND e.user_id=? ORDER BY updated_at DESC, topic LIMIT 50""",
+                WHERE e.channel_id=? AND e.user_id=? AND NOT EXISTS (
+                    SELECT 1 FROM memory_choices c WHERE c.channel_id=e.channel_id
+                    AND c.user_id=e.user_id AND c.enabled=0) ORDER BY updated_at DESC, topic LIMIT 50""",
                 tuple(map(str, key))).fetchall()
         return [row for row in rows if not self.automatic or (safe_memory(row[0]) and safe_memory(row[1]))]
 
@@ -238,7 +244,7 @@ class ConversationMemory:
         seen=set()
         for i,(message,) in enumerate(rows):
             if (not safe_memory(message) or message.casefold() in seen or extract_fact(message)
-                or memory_request(message) or companion_declaration(message) or retract_joke(message)
+                or memory_request(message) or explicit_save(message) or companion_declaration(message) or retract_joke(message)
                 or context_mode(message)!="ordinary" or (i and retract_joke(rows[i-1][0]))):
                 continue
             score=similarity(query,message)
@@ -250,7 +256,8 @@ class ConversationMemory:
     def profile_enabled(self, key):
         with closing(self._connect()) as conn:
             return conn.execute(
-                "SELECT 1 FROM personal_profiles WHERE channel_id=? AND user_id=?",
+                "SELECT 1 FROM personal_profiles p WHERE channel_id=? AND user_id=? AND NOT EXISTS "
+                "(SELECT 1 FROM memory_choices c WHERE c.channel_id=p.channel_id AND c.user_id=p.user_id AND c.enabled=0)",
                 tuple(map(str, key))).fetchone() is not None
 
     def set_profile(self, key, enabled):
@@ -261,6 +268,7 @@ class ConversationMemory:
                 conn.execute("INSERT OR REPLACE INTO memory_choices VALUES (?,?,1)", scope)
             else:
                 conn.execute("INSERT OR REPLACE INTO memory_choices VALUES (?,?,0)", scope)
+                conn.execute("INSERT OR IGNORE INTO memory_recovery_exclusions VALUES (?,?,'*')", scope)
                 conn.execute("DELETE FROM quiz_totals WHERE channel_id=? AND user_id=?",scope)
                 conn.execute("DELETE FROM banter_choices WHERE channel_id=? AND user_id=?",scope)
                 conn.execute("DELETE FROM companion_episodes WHERE channel_id=? AND user_id=?", scope)
@@ -272,7 +280,9 @@ class ConversationMemory:
             rows = conn.execute("""
                 SELECT f.field, f.value FROM personal_facts f
                 JOIN personal_profiles p USING (channel_id, user_id)
-                WHERE f.channel_id=? AND f.user_id=? ORDER BY f.field
+                WHERE f.channel_id=? AND f.user_id=?
+                AND NOT EXISTS (SELECT 1 FROM memory_choices c WHERE c.channel_id=f.channel_id
+                    AND c.user_id=f.user_id AND c.enabled=0) ORDER BY f.field
             """, tuple(map(str, key))).fetchall()
         return {field:value for field,value in rows if not self.automatic or safe_memory(value)}
 
@@ -282,19 +292,112 @@ class ConversationMemory:
             raise ValueError("Only ordinary non-sensitive preferences can be saved.")
         scope = tuple(map(str, key))
         with closing(self._connect()) as conn, conn:
-            # One statement gates the write on consent; never recreate after opt-out.
-            return bool(conn.execute("""
-                INSERT INTO personal_facts (channel_id,user_id,field,value)
-                SELECT ?,?,?,? WHERE EXISTS (
-                    SELECT 1 FROM personal_profiles WHERE channel_id=? AND user_id=?
-                )
-                ON CONFLICT(channel_id,user_id,field) DO UPDATE SET value=excluded.value
-            """, (*scope, field, value, *scope)).rowcount)
+            conn.execute("BEGIN IMMEDIATE")
+            if not self._consented(conn, scope):
+                return False
+            conn.execute("""INSERT INTO personal_facts VALUES (?,?,?,?)
+                ON CONFLICT(channel_id,user_id,field) DO UPDATE SET value=excluded.value""",
+                (*scope, field, value))
+            return conn.execute("""SELECT value FROM personal_facts
+                WHERE channel_id=? AND user_id=? AND field=?""", (*scope, field)).fetchone() == (value,)
+
+    @staticmethod
+    def _consented(conn, scope):
+        return bool(conn.execute("""SELECT 1 FROM personal_profiles p
+            WHERE channel_id=? AND user_id=? AND NOT EXISTS (
+                SELECT 1 FROM memory_choices c WHERE c.channel_id=p.channel_id
+                AND c.user_id=p.user_id AND c.enabled=0)""", scope).fetchone())
+
+    def learn(self, key, entries, *, replace=False, recovery=False):
+        """Validate and write small batches in one transaction; report committed facts only."""
+        if len(entries) > 250:
+            raise ValueError("Too many entries.")
+        scope = tuple(map(str,key))
+        # Last distinct value in an explicit file wins; duplicate rows collapse.
+        unique = {}
+        saved, unchanged, conflicts = [], 0, 0
+        for e in entries:
+            k = (e.note,e.field)
+            previous = unique.get(k)
+            if previous:
+                if previous.value.casefold() == e.value.casefold():
+                    unchanged += 1
+                else:
+                    conflicts += 1
+            unique[k] = e
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not self._consented(conn, scope):
+                raise ValueError("Enable /profile first. Nothing was saved.")
+            excluded = {r[0] for r in conn.execute(
+                "SELECT field FROM memory_recovery_exclusions WHERE channel_id=? AND user_id=?", scope)}
+            rows = list(unique.values())
+            for start in range(0,len(rows),MAX_IMPORT_BATCH):
+                for e in rows[start:start+MAX_IMPORT_BATCH]:
+                    value = valid_fact("interests" if e.note else e.field,e.value)
+                    field = valid_fact("interests",e.field).casefold() if e.note else e.field
+                    if not safe_value(field) or not safe_value(value):
+                        raise ValueError("An entry failed the privacy filter. Nothing was saved.")
+                    if recovery and (e.note or "*" in excluded or field in excluded):
+                        conflicts += 1
+                        continue
+                    table, column, valcol = ("companion_episodes","topic","detail") if e.note else ("personal_facts","field","value")
+                    existing = conn.execute(f"SELECT {valcol} FROM {table} WHERE channel_id=? AND user_id=? AND {column}=?",(*scope,field)).fetchone()
+                    if existing and existing[0].casefold() == value.casefold():
+                        unchanged += 1
+                        continue
+                    if existing and not replace:
+                        conflicts += 1
+                        continue
+                    if e.note:
+                        count = conn.execute("SELECT COUNT(*) FROM companion_episodes WHERE channel_id=? AND user_id=?",scope).fetchone()[0]
+                        if not existing and count >= MAX_NOTES:
+                            conflicts += 1
+                            continue
+                        conn.execute("""INSERT INTO companion_episodes VALUES (?,?,?,?,?)
+                            ON CONFLICT(channel_id,user_id,topic) DO UPDATE SET detail=excluded.detail,updated_at=excluded.updated_at""",
+                            (*scope,field,value,int(time.time())))
+                    else:
+                        conn.execute("""INSERT INTO personal_facts VALUES (?,?,?,?)
+                            ON CONFLICT(channel_id,user_id,field) DO UPDATE SET value=excluded.value""",(*scope,field,value))
+                    if conn.execute(f"SELECT {valcol} FROM {table} WHERE channel_id=? AND user_id=? AND {column}=?",(*scope,field)).fetchone() != (value,):
+                        raise RuntimeError("Memory write could not be verified.")
+                    saved.append(Entry(field,value,e.note))
+        return saved, unchanged, conflicts
+
+    def recovery_candidates(self, key):
+        """Only recover supported user declarations; don't resurrect known deletes."""
+        scope = tuple(map(str,key))
+        with closing(self._connect()) as conn:
+            if not self._consented(conn,scope):
+                return []
+            excluded = {r[0] for r in conn.execute(
+                "SELECT field FROM memory_recovery_exclusions WHERE channel_id=? AND user_id=?",scope)}
+            if "*" in excluded:
+                return []
+            rows = conn.execute("""SELECT user_message FROM conversation_turns
+                WHERE channel_id=? AND user_id=? ORDER BY id DESC LIMIT 2000""",scope).fetchall()
+        facts = self.facts(key)
+        recovered, blocked = {}, set(excluded)|set(facts)
+        for i,(text,) in enumerate(rows):
+            request = memory_request(text)
+            if request and request[0] == "delete":
+                blocked.add(request[1])
+                continue
+            entry = parse_line(text)
+            if not entry or entry.note or entry.field in blocked or entry.field in recovered:
+                continue
+            if i and retract_joke(rows[i-1][0]):
+                blocked.add(entry.field)
+                continue
+            recovered[entry.field] = entry
+        return list(recovered.values())
 
     def forget_fact(self, key, field):
         if field not in FIELDS:
             raise ValueError("Unknown profile field.")
         with closing(self._connect()) as conn, conn:
+            conn.execute("INSERT OR IGNORE INTO memory_recovery_exclusions VALUES (?,?,?)", (*map(str,key),field))
             return bool(conn.execute(
                 "DELETE FROM personal_facts WHERE channel_id=? AND user_id=? AND field=?",
                 (*map(str, key), field)).rowcount)
@@ -306,7 +409,7 @@ class ConversationMemory:
         exchanges = self.recent(key, 12) if query is None else self.relevant(key, query, 8)
         return [" ".join(m["content"].split())[:120] for m in exchanges
                 if m["role"] == "user" and (not self.automatic or safe_memory(m["content"])) and not companion_declaration(m["content"])
-                and not memory_request(m["content"]) and context_mode(m["content"]) == "ordinary"][-4:]
+                and not memory_request(m["content"]) and not explicit_save(m["content"]) and context_mode(m["content"]) == "ordinary"][-4:]
 
     def recent(self, key, max_messages):
         # Return complete exchanges in chronological order, never orphan replies.
@@ -393,7 +496,7 @@ class ConversationMemory:
         for i, (message,) in enumerate(rows):
             if i and retract_joke(rows[i-1][0]):
                 continue
-            if ((self.automatic and not safe_memory(message)) or topic not in message.casefold() or extract_fact(message) or memory_request(message)
+            if ((self.automatic and not safe_memory(message)) or topic not in message.casefold() or extract_fact(message) or memory_request(message) or explicit_save(message)
                     or companion_declaration(message) or retract_joke(message)
                     or context_mode(message) != "ordinary"):
                 continue
@@ -415,7 +518,7 @@ class ConversationMemory:
             fact = extract_fact(user["content"])
             if self.automatic and (not safe_memory(user["content"]) or not safe_memory(assistant["content"])):
                 continue
-            if (companion_declaration(user["content"]) or memory_request(user["content"])
+            if (companion_declaration(user["content"]) or memory_request(user["content"]) or explicit_save(user["content"])
                     or retract_joke(user["content"]) or (fact and (profile_enabled or fact[0] == "name"))):
                 continue
             if not followup(query) and context_mode(query) == "ordinary" and context_mode(user["content"]) != "ordinary":
@@ -463,6 +566,7 @@ class ConversationMemory:
             conn.execute("DELETE FROM companion_reminders WHERE channel_id=? AND user_id=?", scope)
             conn.execute("DELETE FROM personal_facts WHERE channel_id=? AND user_id=?", scope)
             conn.execute("DELETE FROM personal_profiles WHERE channel_id=? AND user_id=?", scope)
+            conn.execute("DELETE FROM memory_recovery_exclusions WHERE channel_id=? AND user_id=?",scope)
             return conn.execute("""
                 DELETE FROM conversation_turns
                 WHERE channel_id = ? AND user_id = ?
