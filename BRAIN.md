@@ -33,9 +33,17 @@ There are 16 new fast, varied jokes and 12 new quiz questions.
 
 ## Configuration
 
-Defaults work with existing TrueNAS configuration and require no model download,
-database migration or higher hardware requirements. Longer technical answers
-may take longer to generate on the existing CPU. Optional administrator settings:
+The default model is Nemotron 3.5 Bolt E2B (download it in Ollama first).
+The TrueNAS configuration already tested uses 2048 context tokens, four CPU
+threads, zero GPU layers, one concurrent request, and indefinite keep-alive
+(-1). Dave uses a compact prompt for Nemotron and buffers its replies so
+marked reasoning is not exposed. Startup preload is enabled by default when
+keep-alive is -1; it retries briefly if Ollama is not ready and does not block
+Discord startup. OLLAMA_PRELOAD=false disables startup warming. Existing
+explicit model/configuration overrides continue to work. No database migration
+is needed. The model consumes RAM while idle; keep enough memory for Minecraft
+and TrueNAS, and revert to llama3.2:3b if unstable. Longer replies take longer.
+Optional administrator settings:
 
 - DAVE_GENDER: male (default), female, nonbinary, ai
 - DAVE_ORIENTATION: gay (default), straight, bisexual, pansexual, asexual, queer, unspecified
