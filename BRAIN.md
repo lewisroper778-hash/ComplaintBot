@@ -74,3 +74,23 @@ for personal profile recall. Third-person preference questions without a
 clear owner ask for clarification rather than exposing other users' data.
 Group-chat prompts identify Dave and the current speaker explicitly; prior
 model replies are not authoritative facts. No storage schema change.
+
+## Conversation and group features
+
+- Research answers normally show the validated answer text, without a list of
+  links. Say "Dave, sources?" to get your own last research answer's receipts
+  (30 minutes, same channel/user), request "with sources", or use /research
+  with sources=true. The existing evidence validator and provider opt-in
+  remain unchanged; hiding links never makes unverified output valid.
+- Group quiz: "Dave start group quiz", "Dave quiz answer A/B/C", "Dave quiz
+  leaderboard", "Dave quiz skip" and "Dave quiz stop". Five rounds, first correct
+  answer gets a point, one guess per person each round. Only the host can skip
+  or stop. Scores are in memory, expire after inactivity, and do not persist
+  across restarts. Other channels and ordinary conversations aren't affected.
+- DAVE_ADDRESS_ONLY=true optionally restricts regular chat replies to Dave
+  name prefixes, leading mentions and replies to Dave. Default false keeps
+  the existing dedicated bot-channel behaviour.
+- Additional context follow-up patterns (e.g. "explain that further", "give me
+  an example of that") and local speed/distance arithmetic with constant-speed
+  assumptions, plus additional unit aliases. Not suitable for operational
+  aviation planning.
