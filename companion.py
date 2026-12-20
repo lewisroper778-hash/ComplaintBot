@@ -13,10 +13,10 @@ _ZONES = {"uk": UK, "london": UK, "utc": "UTC", "new york": "America/New_York",
           "reykjavik": "Atlantic/Reykjavik", "iceland": "Atlantic/Reykjavik"}
 _UNITS = {"km": ("distance", Decimal("1000")), "m": ("distance", Decimal(1)),
           "miles": ("distance", Decimal("1609.344")), "mi": ("distance", Decimal("1609.344")),
-          "nm": ("distance", Decimal(1852)), "ft": ("distance", Decimal("0.3048")),
+          "nm": ("distance", Decimal(1852)), "nmi": ("distance", Decimal(1852)), "cm": ("distance", Decimal("0.01")), "mm": ("distance", Decimal("0.001")), "ft": ("distance", Decimal("0.3048")),
           "kg": ("mass", Decimal(1)), "lb": ("mass", Decimal("0.45359237")),
           "lbs": ("mass", Decimal("0.45359237")), "g": ("mass", Decimal("0.001")),
-          "knots": ("speed", Decimal("1.852")), "km/h": ("speed", Decimal(1)),
+          "knots": ("speed", Decimal("1.852")), "kt": ("speed", Decimal("1.852")), "kts": ("speed", Decimal("1.852")), "km/h": ("speed", Decimal(1)),
           "mph": ("speed", Decimal("1.609344")), "m/s": ("speed", Decimal("3.6"))}
 
 
@@ -51,7 +51,18 @@ def utility(text, now=None):
                 value = value * Decimal(9) / 5 + 32 if src == "c" else (value - 32) * 5 / 9
         else:
             return None
-        return f"{n} {src} = **{value:.8g} {dst}**"
+        return f"{n} {src} = **{Decimal(format(value, '.8g')):f} {dst}**"
+    # Constant-speed arithmetic, not flight planning.
+    m = re.fullmatch(r"(?:how long (?:would|will) it take to travel|travel time for) ([0-9]{1,8}(?:\.\d{1,4})?)\s*(nm|nmi|km|miles) at ([0-9]{1,6}(?:\.\d{1,4})?)\s*(knots|kt|kts|km/h|mph)", text, re.I)
+    if m:
+        distance, length_unit, speed, speed_unit = m.groups()
+        if Decimal(speed) <= 0:
+            return "Speed must be greater than zero."
+        km = Decimal(distance) * _UNITS[length_unit.lower()][1] / Decimal(1000)
+        km_per_hour = Decimal(speed) * _UNITS[speed_unit.lower()][1]
+        minutes = int((km / km_per_hour * 60).quantize(Decimal("1")))
+        hours, remainder = divmod(minutes, 60)
+        return f"**{hours}h {remainder}m** at constant speed, excluding stops, wind or other delays."
     m = re.fullmatch(r"(?:add )?([+-]?\d{1,5}) days (?:to|after) (\d{4}-\d{2}-\d{2})", text, re.I)
     if m:
         try:
