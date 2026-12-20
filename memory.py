@@ -7,7 +7,7 @@ from companion import episode_text, reminder_text
 from contextlib import closing
 from pathlib import Path
 
-from adaptive import safe_memory, similarity, PRIVATE
+from adaptive import safe_memory, safe_turn, similarity, PRIVATE
 from conversation import FILLERS
 from natural_learning import research_cache_key, sourced_receipt
 from learning import Entry, MAX_NOTES, MAX_IMPORT_BATCH, parse_line, safe_value, explicit_save
@@ -183,6 +183,17 @@ class ConversationMemory:
                 return True
             return False
 
+    def reply_exchange(self, key, text):
+        """Recover a previously delivered own answer after a Discord cache miss/restart."""
+        if not safe_turn(text):
+            return None
+        rows = self.recent(key, 40)
+        for question, answer in reversed(list(zip(rows[::2], rows[1::2]))):
+            saved = answer["content"]
+            if text == saved or (len(text) >= 120 and text in saved):
+                return question["content"], saved
+        return None
+
     def retry_target(self,key, now=None):
         """Only the latest recent, own, ordinary substantive question is eligible."""
         scope=tuple(map(str,key)); now=int(time.time() if now is None else now)
@@ -196,7 +207,7 @@ class ConversationMemory:
         if not row or row[2] is None or not 0 <= now-row[2] <= 1800:
             return None
         question,answer,_=row
-        if (not safe_memory(question) or not safe_memory(answer) or extract_fact(question)
+        if (not safe_turn(question) or not safe_turn(answer) or extract_fact(question)
             or explicit_save(question) or memory_request(question) or companion_declaration(question)
             or retry_request(question) or followup(question) or context_mode(question)!="ordinary"
             or "[excerpt]" in question or chat_policy(question).intent not in {"factual","math","technical","reasoning"}):
@@ -610,7 +621,7 @@ class ConversationMemory:
         return [
             {"role": role, "content": content}
             for user, assistant in reversed(rows)
-            if not self.automatic or (safe_memory(user) and safe_memory(assistant))
+            if not self.automatic or (safe_turn(user) and safe_turn(assistant))
             for role, content in (("user", user), ("assistant", assistant))
         ]
 
@@ -660,7 +671,7 @@ class ConversationMemory:
         if rows and followup(query):
             # The most recent exchange wins pronoun/revision resolution, even
             # if older messages share more words. Other matches are optional.
-            chosen = [rows[0], *[row for row in chosen if row[0] != rows[0][0]][:limit - 1]]
+            chosen = rows[:limit]
         return [{"role": role, "content": content}
                 for _, user, reply in sorted(chosen)
                 for role, content in (("user", user), ("assistant", reply))]
@@ -701,14 +712,14 @@ class ConversationMemory:
         history, user_context = [], []
         for user, assistant in zip(rows[::2], rows[1::2]):
             fact = extract_fact(user["content"])
-            if self.automatic and (not safe_memory(user["content"]) or not safe_memory(assistant["content"])):
+            if self.automatic and (not safe_turn(user["content"]) or not safe_turn(assistant["content"])):
                 continue
             if (companion_declaration(user["content"]) or memory_request(user["content"]) or explicit_save(user["content"])
                     or retract_joke(user["content"]) or (fact and (profile_enabled or fact[0] == "name"))):
                 continue
             if not followup(query) and context_mode(query) == "ordinary" and context_mode(user["content"]) != "ordinary":
                 continue
-            if factual:
+            if factual and not followup(query):
                 user_context.append(user["content"][:400])
             else:
                 history.extend((user, assistant))
@@ -723,8 +734,7 @@ class ConversationMemory:
                 return
             # Preserve bounded excerpts of lengthy safe answers; check the entire
             # original for sensitive material before truncating.
-            user_message = user_message if len(user_message)<=600 else user_message[:586]+" [excerpt]"
-            assistant_message = assistant_message if len(assistant_message)<=600 else assistant_message[:586]+" [excerpt]"
+            assistant_message = assistant_message if len(assistant_message)<=4000 else assistant_message[:3986]+" [excerpt]"
         with closing(self._connect()) as conn, conn:
             if self.automatic:
                 conn.execute("BEGIN IMMEDIATE")
@@ -767,3 +777,4 @@ class ConversationMemory:
                 DELETE FROM conversation_turns
                 WHERE channel_id = ? AND user_id = ?
             """, tuple(map(str, key))).rowcount
+

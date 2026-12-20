@@ -22,6 +22,10 @@ PRIVATE = re.compile(r"\b(?:password|passcode|credentials?|token|api[ -]?key|sec
 def safe_memory(text):
     return isinstance(text,str) and len(text) <= 600 and not PRIVATE.search(text)
 
+def safe_turn(text):
+    """Conversation excerpts have a larger bound than durable profile facts."""
+    return isinstance(text, str) and len(text) <= 4000 and not PRIVATE.search(text)
+
 def terms(text):
     return {ALIASES.get(w,w.rstrip("s") if len(w)>4 and w.endswith("s") else w)
             for w in re.findall(r"[\w]+",text.casefold()) if len(w)>=3 and w not in STOP}
@@ -68,3 +72,4 @@ def group_context(message):
               if getattr(m,"id",None)!=getattr(message.author,"id",None)]
     target=getattr(getattr(getattr(message,"reference",None),"resolved",None),"author",None)
     return {"mentioned_members":mentions,"reply_target":str(getattr(target,"display_name",""))[:60]}
+

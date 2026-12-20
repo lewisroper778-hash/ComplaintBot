@@ -81,7 +81,7 @@ class Memory520(unittest.TestCase):
         self.assertIsNone(self.m.cached_research(self.key,"What is a turbofan?",1001))
 
     def test_safe_long_excerpt(self):
-        self.m.append(self.key,"Explain this","Lift and drag. "*100)
+        self.m.append(self.key,"Explain this","Lift and drag. "*400)
         result=self.m.recent(self.key,2)
         self.assertIn("[excerpt]",result[-1]["content"])
         self.m.append(self.key,"Explain another thing","Lift and drag. "*100+" my password is hunter")
@@ -114,3 +114,4 @@ class Discord520(unittest.IsolatedAsyncioTestCase):
                 await b.deliver_morning(k,"2026-12-20")
                 recipient.send.assert_awaited_once()
                 self.assertIn("stop morning greetings",recipient.send.call_args.args[0])
+

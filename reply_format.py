@@ -105,3 +105,28 @@ def join_continuation(first, second):
     if a.endswith(("-", "—")) or b.startswith((".", ",", "!", "?", ";", ":")):
         return a + b
     return a + " " + b
+
+
+# Only convert math-delimited expressions, leaving currency and code untouched.
+_MATH_SPAN = re.compile(r"\$\$(.+?)\$\$|\\\[(.+?)\\\]|\\\((.+?)\\\)|(?<!\$)\$([^\n$]+?)\$(?!\$)", re.S)
+_CODE_SPAN = re.compile(r"(```[\s\S]*?```|`[^\n`]*`)")
+
+
+def discord_math(text):
+    """Render common LaTeX arithmetic as readable Discord text, not code."""
+    def render(match):
+        value = next(g for g in match.groups() if g is not None)
+        if not re.search(r"\\[A-Za-z]+|[=+*/^×÷]|\d\s*[-%]", value):
+            return match.group(0)  # e.g. currency, not an equation
+        for _ in range(4):
+            value = re.sub(r"\\(?:text|mathrm|mathbf)\{([^{}]*)\}", r"\1", value)
+            value = re.sub(r"\\(?:d?frac|tfrac)\{([^{}]*)\}\{([^{}]*)\}", r"(\1)/(\2)", value)
+            value = re.sub(r"\\sqrt\{([^{}]*)\}", r"√(\1)", value)
+        substitutions = {"times":"×", "cdot":"×", "div":"÷", "approx":"≈",
+                         "leq":"≤", "geq":"≥", "neq":"≠", "pm":"±",
+                         "lfloor":"⌊", "rfloor":"⌋", "lceil":"⌈", "rceil":"⌉",
+                         "left":"", "right":"", "quad":" ", "qquad":" "}
+        value = re.sub(r"\\([A-Za-z]+)", lambda m: substitutions.get(m[1], m[0]), value)
+        return value.replace(r"\%", "%").replace(r"\,", " ").replace(r"\ ", " ")
+    return "".join(part if i % 2 else _MATH_SPAN.sub(render, part)
+                   for i, part in enumerate(_CODE_SPAN.split(text)))

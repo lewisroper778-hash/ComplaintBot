@@ -90,27 +90,61 @@ def final_answer(content):
     return content.strip()
 
 
-def bounded_messages(messages, context, num_predict):
-    """Keep system/latest and the newest complete exchanges that roughly fit.
+def message_cost(message):
+    """Conservative model-independent estimate, including role/template overhead."""
+    content = message["content"]
+    # Dense equations, non-ASCII text and punctuation can tokenize much more
+    # densely than English prose. Count these separately from ordinary letters.
+    plain = re.findall(r"[A-Za-z ]+", content)
+    ordinary = sum(len(part) for part in plain)
+    remaining = len(content.encode("utf-8")) - ordinary
+    return (ordinary + 2) // 3 + remaining + 16
 
-    This is a conservative estimate, not an exact model tokenizer.
-    Ollama enforces the actual num_ctx window.
+
+def fit_prediction(messages, context, requested):
+    """Leave output room and a small allowance for the latest prior pair."""
+    mandatory = sum(message_cost(m) for m in (messages[0], messages[-1]))
+    room = context - 96 - mandatory
+    reserve = min(320, max(0, room - 64)) if len(messages) >= 4 else 0
+    return min(requested, room - reserve)
+
+
+def bounded_messages(messages, context, num_predict):
+    """Keep the newest complete exchanges; excerpt an oversized newest pair.
+
+    Estimates are deliberately model-independent; Ollama is the final authority
+    on exact tokenization. Older turns stay unchanged in SQLite.
     """
     if len(messages) < 2:
         return list(messages)
-
-    def cost(message):
-        return (len(message["content"].encode("utf-8")) + 2) // 3 + 16
-
-    remaining = context - num_predict - 96 - cost(messages[0]) - cost(messages[-1])
+    remaining = context - num_predict - 96 - message_cost(messages[0]) - message_cost(messages[-1])
     history = list(messages[1:-1])
     kept = []
     while len(history) >= 2:
         pair = history[-2:]
         if [item["role"] for item in pair] != ["user", "assistant"]:
             break
-        pair_cost = sum(map(cost, pair))
+        pair_cost = sum(map(message_cost, pair))
         if pair_cost > remaining:
+            if not kept and remaining >= 100:
+                # Retain both roles and the start of the question, plus the
+                # beginning/end of the answer, rather than silently losing it.
+                clipped = [dict(m) for m in pair]
+                # Split the available space, then allow the answer to reuse
+                # any space left by a short question.
+                for index in (0, 1):
+                    allowance = (remaining // 2 if index == 0 else
+                                 remaining - message_cost(clipped[0]))
+                    original = pair[index]["content"]
+                    length = len(original)
+                    while message_cost(clipped[index]) > allowance and length > 0:
+                        length = max(0, length - max(16, message_cost(clipped[index]) - allowance))
+                        head = length if index == 0 else length // 2
+                        tail = length - head
+                        clipped[index]["content"] = (original[:head] + " [excerpt]" +
+                            (" " + original[-tail:] if tail else ""))
+                if sum(map(message_cost, clipped)) <= remaining:
+                    kept = clipped
             break
         kept[0:0] = pair
         remaining -= pair_cost
@@ -232,6 +266,9 @@ class OllamaClient:
             except TimeoutError:
                 raise InferenceError("busy") from None
 
+            num_predict = fit_prediction(messages, config.context, num_predict)
+            if num_predict < 32:
+                raise InferenceError("invalid")
             payload = {
                 "model": self.model,
                 "stream": False,
@@ -343,9 +380,7 @@ class OllamaClient:
                         budget = min(continuation_tokens, 240)
                     else:
                         prompt, budget = messages, min(num_predict, 1200)
-                    mandatory = sum((len(m["content"].encode("utf-8"))+2)//3+16
-                                    for m in (prompt[0], prompt[-1]))
-                    budget = min(budget, config.context - mandatory - 96)
+                    budget = fit_prediction(prompt, config.context, budget)
                     if budget < 32:
                         if combined:
                             reason = "length"
@@ -465,3 +500,4 @@ class OllamaClient:
         if reason == "interrupted":
             return combined + "\n\n*(Response interrupted; ask me to continue.)*"
         return combined
+

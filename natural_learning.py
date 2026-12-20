@@ -32,8 +32,9 @@ def learning_feedback(text):
 
 def compact_context(data, encode, system, query, context, budget):
     """Drop optional context before dropping the immediate referent."""
+    from ollama_client import message_cost
     def cost():
-        return sum((len(s.encode("utf-8"))+2)//3+16 for s in (system, encode(), query)) + budget + 96
+        return sum(message_cost({"content":s}) for s in (system, "Context data: "+encode()+"\nMessage: "+query)) + budget + 96
     for field in ("recent_topics", "prior_user_messages", "relevant_user_saved_events", "successful_explanations", "profile", "participants"):
         if cost() <= context:
             break
@@ -80,3 +81,4 @@ def friendship_statement(text):
     if name.casefold() in {"you","dave","dodgy","he","she","they","someone","nobody","everyone"}:
         return None
     return "friend "+name.casefold(), "You described "+name+" as your friend."
+

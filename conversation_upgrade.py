@@ -15,6 +15,8 @@ def normalized(text):
 def retry_request(text):
     """Explicit reconsideration rather than another vague apology."""
     value=normalized(text).casefold()
+    if re.search(r"\b(?:re[- ]?read|revisit|reconsider|review) (?:the |my |your )?(?:original|previous|last) (?:question|answer)\b", value) and re.search(r"\b(?:mistake|error|recalculate|correct|again|reconsider)\b", value):
+        return True
     return bool(re.fullmatch(
         r"(?:try again|have another go|answer (?:that|it|my question) again|"
         r"rethink (?:that|it|your answer)|reconsider (?:that|it|your answer)|"
@@ -97,6 +99,8 @@ def repeated_stock_phrases(replies):
 
 def generation_room(system,latest,context,requested):
     """Conservative UTF-8 estimate shared with the client history budget."""
-    cost=lambda value:(len(value.encode("utf-8"))+2)//3+16
+    from ollama_client import message_cost
+    cost=lambda value:message_cost({"content":value})
     room=context-96-cost(system)-cost(latest)
     return min(requested,room) if min(requested,room)>=64 else 0
+

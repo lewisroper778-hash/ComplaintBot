@@ -70,7 +70,8 @@ def revision(text):
 
 def followup(text):
     text = re.sub(r"^dave[,!: ]+\s*", "", text.strip(), flags=re.I)
-    return bool(_FOLLOWUP.search(text) or _CORRECTION.search(text) or revision(text) or referential_followup(text))
+    return bool(_FOLLOWUP.search(text) or _CORRECTION.search(text) or revision(text) or referential_followup(text)
+                or re.search(r"\b(?:of them|of those|of it|left now|have (?:i|we) got left|(?:do i|do we) have left|previous (?:answer|question|message|calculation)|original question|your (?:last|earlier) (?:answer|reply)|recalculate|correct your answer)\b", text, re.I))
 
 
 def correction(text):
@@ -108,3 +109,4 @@ def chat_policy(text):
     if correction(text) or _FACTUAL.search(text) or _EXPLAIN.search(text):
         return ChatPolicy(0.1, 800 if _DETAIL.search(text) else 400, followup(text) or bool(re.search(r"\b(?:my|me|i|our)\b", text, re.I)), "factual")
     return ChatPolicy(0.68, 800 if _DETAIL.search(text) else (150 if len(text.split()) <= 12 else 300), True, "chat")
+
