@@ -98,6 +98,8 @@ class ConversationMemory:
                 user_id TEXT PRIMARY KEY, channel_id TEXT NOT NULL)""")
             conn.execute("""CREATE TABLE IF NOT EXISTS morning_deliveries (
                 user_id TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY(user_id,day))""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS christmas_deliveries (
+                channel_id TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY(channel_id,day))""")
             conn.execute("""CREATE TABLE IF NOT EXISTS learning_feedback (
                 turn_id INTEGER PRIMARY KEY, channel_id TEXT NOT NULL, user_id TEXT NOT NULL,
                 rating TEXT NOT NULL CHECK(rating IN ('positive','negative')))""")
@@ -158,6 +160,13 @@ class ConversationMemory:
                 WHERE NOT EXISTS (SELECT 1 FROM morning_deliveries d WHERE d.user_id=s.user_id AND d.day=?)
                 AND NOT EXISTS (SELECT 1 FROM memory_choices c WHERE c.channel_id=s.channel_id AND c.user_id=s.user_id AND c.enabled=0)
                 ORDER BY s.user_id LIMIT ?""",(day,limit)).fetchall()
+
+    def claim_christmas(self,channel_id,day):
+        """Persist the claim before sending so a restart cannot double-ping everyone."""
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            return bool(conn.execute("INSERT OR IGNORE INTO christmas_deliveries VALUES (?,?)",
+                                     (str(channel_id),day)).rowcount)
 
     def claim_morning(self, key, day):
         scope=tuple(map(str,key))
@@ -364,7 +373,7 @@ class ConversationMemory:
                 (*map(str,key), *map(str,key))).fetchone()
 
     def enroll_after_notice(self, key):
-        """Only called after an actual notice was delivered; never override opt-out."""
+        """Legacy enrolment primitive; never override opt-out."""
         scope=tuple(map(str,key))
         with closing(self._connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -372,6 +381,10 @@ class ConversationMemory:
                 return False
             conn.execute("INSERT OR IGNORE INTO personal_profiles VALUES (?,?)",scope)
             return True
+
+    def enroll_under_terms(self,key):
+        """The administrator has disclosed memory in server terms; no chat notice."""
+        return bool(self.automatic and self.auto_enroll and self.needs_notice(key) and self.enroll_after_notice(key))
 
     def opted_out(self,key):
         with closing(self._connect()) as conn:

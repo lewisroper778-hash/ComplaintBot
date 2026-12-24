@@ -66,7 +66,7 @@ def register(bot, ask, identity, channel_id):
             source.cleanup()
     async def error(interaction, exc):
         msg = (str(exc) if isinstance(exc, MediaError) else exc.user_message if isinstance(exc, InferenceError)
-               else "That local media request failed. Check /health and the server configuration.")
+               else "That local media request failed. Ask Dave how he is running, or check the server configuration.")
         await interaction.followup.send(msg, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
     @bot.tree.command(name="describe_image", description="Analyse an attached image; personal images stay local.")
@@ -293,3 +293,9 @@ def register(bot, ask, identity, channel_id):
                             await vc.disconnect(force=True)
         except Exception as exc:
             await error(interaction, exc)
+
+    return {name: command.callback for name,command in {
+        "describe_image":describe_image, "describe_video":describe_video,
+        "read_document":read_document,"analyse_transcript":analyse_transcript,
+        "summarise_page":summarise_page,"transcribe_audio":transcribe_audio,
+        "say":speak,"voice_listen":listen}.items()}

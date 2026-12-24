@@ -4,6 +4,7 @@ import json
 import logging
 import asyncio
 import time
+from pathlib import Path
 import resource
 import re
 from contextlib import suppress, asynccontextmanager
@@ -29,6 +30,8 @@ from chat_policy import SYSTEM_PROMPT, LLAMA_SYSTEM_PROMPT, chat_policy, correct
 from memory import ConversationMemory
 from conversation import phrase_request, frustration_feedback, runtime_reply, suppress_fillers
 from morning import greeting_choice, morning_date, greeting
+from christmas import christmas_day, CHRISTMAS_MESSAGE
+from natural_media import PendingMedia, run_natural, natural_candidate
 from natural_learning import memory_control, learning_feedback, compact_context, friendship_statement
 from conversation_upgrade import retry_request, style_request, review_request, day_bounds, friendship_retraction, explicit_research, repeated_stock_phrases, generation_room
 from learning import (MAX_FILE_BYTES, explicit_save, parse_text, parse_attachment,
@@ -145,7 +148,9 @@ class DodgyDaveBot(commands.Bot):
         self.cloud = FreeCloud()
         self.monitor = RuntimeMonitor()
         self.monitor_task = None
-        self.cloud_notified_channels = set()
+        self.pending_media = PendingMedia()
+        self.media_handlers = {}
+        self.christmas_task = None
         self.spontaneous = SpontaneousBanter()
         self.checks = 0
         self.check_failures = 0
@@ -176,6 +181,10 @@ class DodgyDaveBot(commands.Bot):
                  INFERENCE_SETTINGS.timeout, INFERENCE_SETTINGS.gpu_layers, INFERENCE_SETTINGS.threads,
                  INFERENCE_SETTINGS.keep_alive)
 
+        if os.getenv("DAVE_LEGACY_MEDIA_COMMANDS","false").lower() != "true":
+            for name in ("describe_image","describe_video","read_document","analyse_transcript","summarise_page",
+                         "transcribe_audio","say","voice_listen","project","lastanswer"):
+                self.tree.remove_command(name)
         if GUILD_ID:
             guild = discord.Object(id=GUILD_ID)
             self.tree.copy_global_to(guild=guild)
@@ -188,6 +197,8 @@ class DodgyDaveBot(commands.Bot):
             log.info("Synced global slash commands")
         self.reminder_task = asyncio.create_task(self.reminder_loop())
         self.monitor_task = asyncio.create_task(self.monitor_loop())
+        if os.getenv("DAVE_CHRISTMAS_GREETING","true").lower()=="true":
+            self.christmas_task = asyncio.create_task(self.christmas_loop())
         if os.getenv("DAVE_MORNING_GREETINGS","true").lower()=="true":
             self.morning_task = asyncio.create_task(self.morning_loop())
         if os.getenv("DAVE_BACKUPS","true").lower()=="true":
@@ -223,6 +234,59 @@ class DodgyDaveBot(commands.Bot):
                 self.monitor.backup = "failed"
                 log.warning("Memory backup failed; database unchanged")
             await asyncio.sleep(86400)
+
+    async def christmas_loop(self):
+        await self.wait_until_ready()
+        while not self.is_closed():
+            try:
+                day = christmas_day()
+                if self.is_ready() and day:
+                    await self.send_christmas(day)
+            except Exception:
+                log.warning("Christmas greeting unavailable; check Dave's configured channel and permissions")
+            await asyncio.sleep(15)
+
+    async def send_christmas(self, day):
+        # One administrator-configured target; never fan out across guilds.
+        raw_channel = os.getenv("DAVE_CHRISTMAS_CHANNEL_ID", "").strip()
+        try:
+            channel_id = int(raw_channel) if raw_channel else COMPLAINT_CHANNEL_ID
+        except ValueError:
+            return False
+        if not channel_id:
+            return False
+        channel = self.get_channel(channel_id)
+        if channel is None:
+            try:
+                channel = await self.fetch_channel(channel_id)
+            except discord.HTTPException:
+                return False
+        guild = getattr(channel,"guild",None)
+        if guild is None or (GUILD_ID and guild.id != GUILD_ID) or not hasattr(channel,"send"):
+            return False
+        # A fixed trusted local file, never user-produced URLs or live AI/video
+        # generation at send time. Missing/oversized media does not suppress greeting.
+        video = Path(os.getenv("DAVE_CHRISTMAS_VIDEO_PATH", "/app/ChristmasGreeting.mp4"))
+        attach = None
+        if video.is_file() and video.suffix.lower()==".mp4" and 0<video.stat().st_size<=8*1024*1024:
+            try:
+                attach = discord.File(video, filename="Dodgy-Dave-Christmas.mp4")
+            except OSError:
+                attach = None
+        try:
+            if not await asyncio.to_thread(self.memory.claim_christmas, channel_id, day):
+                return False
+            await channel.send(CHRISTMAS_MESSAGE, allowed_mentions=discord.AllowedMentions(everyone=True,users=False,roles=False,replied_user=False),
+                               **({"file":attach} if attach else {}))
+            log.info("Annual Christmas greeting sent")
+            return True
+        except discord.HTTPException:
+            # Keep the claim: an ambiguous send must not cause a duplicate @everyone.
+            log.warning("Christmas greeting delivery failed; do not repeat the mass mention automatically")
+            return False
+        finally:
+            if attach is not None:
+                attach.close()
 
     async def morning_loop(self):
         await self.wait_until_ready()
@@ -316,6 +380,10 @@ class DodgyDaveBot(commands.Bot):
                 await asyncio.to_thread(self.memory.finish_reminder, reminder_id, success)
 
     async def close(self):
+        if self.christmas_task:
+            self.christmas_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self.christmas_task
         if self.monitor_task:
             self.monitor_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -374,6 +442,7 @@ class DodgyDaveBot(commands.Bot):
     def clear_session_context(self, key):
         """Forget ephemeral game/reply/source context as well as the SQLite rows."""
         self.monitor.clear(key)
+        self.pending_media.clear(key)
         self.cloud.clear_scope(key)
         self.games.clear(key)
         self.group_quiz.clear(key)
@@ -467,19 +536,10 @@ class DodgyDaveBot(commands.Bot):
             return "I couldn't send you a private message. Enable DMs and try again; I won't post your memories publicly."
 
     async def cloud_answer_for_message(self, message, content):
-        # Never send the local prompt, memory, usernames or conversation history.
-        try:
-            if message.channel.id not in self.cloud_notified_channels:
-                await message.channel.send(
-                    "Standalone non-personal complex questions may use the free OpenRouter/NVIDIA cloud service. "
-                    "NVIDIA may log inputs. Don't include personal or confidential information.",
-                    allowed_mentions=discord.AllowedMentions.none())
-                self.cloud_notified_channels.add(message.channel.id)
-            scope = (message.channel.id, message.author.id)
-            cache_scope = scope if await asyncio.to_thread(self.memory.profile_enabled, scope) else None
-            return await self.cloud.answer(self.session, content, scope=cache_scope)
-        except discord.HTTPException:
-            return None  # No delivered notice means no external request.
+        # Server terms provide notice; never send usernames, memory or prior turns.
+        scope = (message.channel.id, message.author.id)
+        cache_scope = scope if await asyncio.to_thread(self.memory.profile_enabled, scope) else None
+        return await self.cloud.answer(self.session, content, scope=cache_scope)
 
     async def on_message(self, message: discord.Message):
 
@@ -502,7 +562,9 @@ class DodgyDaveBot(commands.Bot):
         content = message.content.strip()
 
         if not content:
-            return
+            if not getattr(message,"attachments",None) or ADDRESS_ONLY:
+                return
+            content = "Please look at this attachment."
         parent = await self.resolve_reply(message)
         if ADDRESS_ONLY:
             bot_id = getattr(self.user, "id", 0)
@@ -525,12 +587,16 @@ class DodgyDaveBot(commands.Bot):
             if tagged:
                 content = re.sub(rf"^<@!?{bot_id}>\s*", "", content).strip()
                 if not content:
-                    return
+                    if not getattr(message,"attachments",None):
+                        return
+                    content = "Please look at this attachment."
 
         if not ADDRESS_ONLY and self.user:
             content = re.sub(rf"^<@!?{self.user.id}>\s*", "", content).strip()
             if not content:
-                return
+                if not getattr(message,"attachments",None):
+                    return
+                content = "Please look at this attachment."
         user_key = (
             message.channel.id,
             message.author.id
@@ -591,13 +657,10 @@ class DodgyDaveBot(commands.Bot):
                     log.warning("Explicit mention could not be delivered")
                 return
 
-            if await asyncio.to_thread(self.memory.needs_notice,user_key):
-                try:
-                    await message.reply("I'll remember ordinary preferences and non-sensitive chat in this channel. Say “stop remembering me” to stop, “show me my memories” to inspect privately, or “forget everything about me” to delete. Voice and images require separate consent. Say ‘send me a morning greeting every day’ to opt into private morning messages.",
-                                        mention_author=False,allowed_mentions=discord.AllowedMentions.none())
-                    await asyncio.to_thread(self.memory.enroll_after_notice,user_key)
-                except discord.HTTPException:
-                    log.warning("Memory notice not delivered; auto-enrollment skipped")
+            # Users see the privacy terms at entry; no unsolicited recording/memory notice.
+            # A persisted opt-out is never overridden, and DAVE_AUTO_PROFILE=false still disables enrolment.
+            if memory_choice is None:
+                await asyncio.to_thread(self.memory.enroll_under_terms,user_key)
             preview = None
             turn_started = time.monotonic()
             route = "local utility"
@@ -662,6 +725,28 @@ class DodgyDaveBot(commands.Bot):
                 refusal = missile_refusal(original_content, getattr(message.author, "name", ""))
                 store_exchange = refusal is None
                 reply = refusal or (None if style_choice else boundary_reply)
+                if reply is None and re.fullmatch(r"(?:(?:hey|hi|oi) )?(?:dave[,!: ]+)?(?:what can you do|what can i ask you|help me use you|show your features)[.!?]*", content, re.I):
+                    reply = ("Just talk to me normally! Ask questions, ask me what you were working on, send an image or video, "
+                             "ask me to read an attached PDF or summarise a public article, or paste a transcript after 'summarise this transcript:'. "
+                             "Ask which model answered, how I'm running, or tell me to stop remembering you. No slash commands needed.")
+                    store_exchange=False
+                if reply is None and re.fullmatch(r"(?:dave[,!: ]+)?(?:test (?:the )?(?:free )?cloud(?: connection)?|check (?:the )?cloud provider)[.!?]*",content,re.I):
+                    store_exchange=False
+                    if not getattr(getattr(message.author,"guild_permissions",None),"manage_guild",False):
+                        reply="Only server managers can run the live cloud diagnostic."
+                    else:
+                        async with message.channel.typing(), long_progress():
+                            result=await self.cloud.answer(self.session,"Calculate 25 * 16 using arithmetic.")
+                        quota=await asyncio.to_thread(self.cloud.quota_remaining)
+                        reply=f"{'Cloud responded' if result else 'Cloud unavailable'} | {self.cloud.status()} | free quota remaining: {quota if quota is not None else 'unknown'}"
+                        if result: reply+="\n"+result[:500]
+                if reply is None and re.fullmatch(r"(?:dave[,!: ]+)?(?:how are you running|show (?:your )?(?:health|status|diagnostics)|system status|how much (?:ram|memory) (?:have you got|are you using)|how many (?:free )?cloud requests (?:are left|do you have left))[.!?]*",content,re.I):
+                    store_exchange=False
+                    quota=await asyncio.to_thread(self.cloud.quota_remaining)
+                    reply=(f"Dave {DAVE_VERSION} | Model: {OLLAMA_MODEL} | available headroom: {available_mib()} MiB | "
+                           f"Cloud enabled: {self.cloud.enabled} | free quota remaining: {quota if quota is not None else 'unknown'} | "
+                           f"Residency: {self.monitor.residency} | average answer: {self.monitor.snapshot()['average_answer_latency_seconds']:.1f}s | "
+                           f"{self.cloud.status()}")
                 if reply is None and route_question(content):
                     reply = self.monitor.last_answer(user_key)
                     store_exchange = False
@@ -669,7 +754,7 @@ class DodgyDaveBot(commands.Bot):
                 if reply is None and re.fullmatch(r"(?:dave[,!: ]+)?(?:what were we working on|show (?:my )?unfinished projects|list (?:my )?projects)[.!?]*", content, re.I):
                     rows = await asyncio.to_thread(self.memory.episodes, user_key)
                     projects = [f"{topic[8:]}: {detail}" for topic, detail, _ in rows if topic.startswith("project:")]
-                    reply = ("Your saved ongoing projects:\n" + "\n".join(projects[:8])) if projects else "No open projects saved. Use /project to save an unfinished topic."
+                    reply = ("Your saved ongoing projects:\n" + "\n".join(projects[:8])) if projects else "No open projects saved. Say 'Dave, save project name: next step' to save an unfinished topic."
                     store_exchange = False
                 if reply is None and (project := project_request(content)):
                     action, title, detail = project
@@ -691,7 +776,7 @@ class DodgyDaveBot(commands.Bot):
                         try:
                             saved = await asyncio.to_thread(self.memory.save_episode, user_key, "project:" + paused[0], paused[1])
                             if saved:
-                                reply = "I've saved this as an unfinished topic. Use /project or ask what we were working on when you're ready."
+                                reply = "I've saved this as an unfinished topic. Ask what we were working on when you're ready."
                                 store_exchange = False
                         except ValueError:
                             pass
@@ -852,11 +937,20 @@ class DodgyDaveBot(commands.Bot):
                         reply = verified
                         if retry_previous_answer:
                             reply = "I've recalculated it from the original inputs.\n" + reply
-                if reply is None and getattr(message, "attachments", None):
-                    guidance = attachment_guidance(message.attachments)
-                    if guidance:
-                        reply = guidance
-                        store_exchange = False
+                if reply is None and natural_candidate(self,message,original_content,user_key):
+                    # Shared bounded media implementation; ordinary attachments and conversational requests.
+                    async with message.channel.typing(), long_progress():
+                        natural = await run_natural(self,message,original_content,user_key)
+                    if natural is not None:
+                        reply, private = natural
+                        route, answered_model = "media or webpage", "bounded media tools"
+                        store_exchange=False
+                        if private:
+                            try:
+                                await message.author.send(reply[:1900],allowed_mentions=discord.AllowedMentions.none())
+                                reply="I've sent that to you privately."
+                            except (discord.HTTPException, AttributeError):
+                                reply="I couldn't DM you. I won't post private results in the channel."
                 if reply is None:
                     policy = chat_policy(content)
                     knowledge = local_knowledge_topic(content) if policy.intent == "factual" else None
@@ -1764,7 +1858,7 @@ async def quiz_scores(interaction: discord.Interaction):
     answer="\n".join(f"{discord.utils.escape_markdown(name)}: {points} points" + (" 🏆" if points>=10 else "") for name,points in rows) or "No scores yet."
     await interaction.followup.send(answer,ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
 
-register_media(bot, ask_ollama, IDENTITY, COMPLAINT_CHANNEL_ID)
+bot.media_handlers = register_media(bot, ask_ollama, IDENTITY, COMPLAINT_CHANNEL_ID)
 
 @bot.tree.command(name="dave_help", description="Discover Dave's commands, memory controls and reasoning tools.")
 async def dave_help(interaction: discord.Interaction):
@@ -1775,7 +1869,7 @@ async def dave_help(interaction: discord.Interaction):
         "**Memory**: /memory, /memories, /remember, /learn, /recall, /memory_search, /memory_help. "
         "Use /profile false to stop new memory, or /forget to delete it in this channel.\n"
         "**Companion**: /mode, /remind, /reminders, /cancel_reminder, /episodes, /quiz_scores.\n"
-        "**Media**: /describe_image, /describe_video, /read_document, /summarise_page, /transcribe_audio. **Projects**: /project (or say save project name: next step). **Diagnostics**: /health, /botstatus, /lastanswer and /cloudtest (server managers). Replies are not guaranteed correct; ask me to check the assumptions.",
+        "**Media:** just send an attachment and ask me about it, or ask me to summarise a public webpage. **Projects:** say save project name: next step. **Diagnostics:** ask how I am running or which model answered; server managers can ask me to test the cloud. Replies are not guaranteed correct; ask me to check the assumptions.",
         ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
@@ -1874,7 +1968,7 @@ async def botstatus(interaction: discord.Interaction):
         f"Keep-alive: {INFERENCE_SETTINGS.keep_alive} | "
         f"Research: {RESEARCH_SETTINGS.mode} | Wikipedia: {RESEARCH_SETTINGS.wikipedia} | "
         f"Web search: {bool(RESEARCH_SETTINGS.brave_key)} | Free cloud: {bot.cloud.enabled} | "
-        f"Streaming: {STREAM_REPLIES and supports_preview(OLLAMA_MODEL)} | Instant banter: {INSTANT_BANTER} | Personal profiles: notice + opt-out; Intelligent / Deep Thinking",
+        f"Streaming: {STREAM_REPLIES and supports_preview(OLLAMA_MODEL)} | Instant banter: {INSTANT_BANTER} | Personal profiles: server terms + opt-out; Intelligent / Deep Thinking",
         ephemeral=True
     )
 
