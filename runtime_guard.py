@@ -104,3 +104,39 @@ def project_request(text):
     if m and safe_memory(m[1]):
         return "finish", m[1].strip(), ""
     return None
+
+
+
+def paused_topic(text, previous_user):
+    """Only save a pause when a user explicitly requests returning to this topic."""
+    from adaptive import safe_memory
+    from personality import context_mode
+    clean = re.sub(r"^(?:dave[,!: ]+)\s*", "", text.strip(), flags=re.I)
+    if not re.fullmatch(r"(?:let'?s |(?:can|could) we )?(?:come back to|return to|continue|finish|revisit) (?:this|that|this topic|this project) later[.!?]*", clean, re.I):
+        return None
+    if not previous_user or not safe_memory(previous_user) or context_mode(previous_user) != "ordinary":
+        return None
+    question = " ".join(previous_user.split()).strip(" .!?")
+    question = re.sub(r"^(?:dave[,!: ]+)\s*", "", question, flags=re.I)
+    if not question or not safe_memory(question):
+        return None
+    return "paused " + question[:43].strip(), question[:100]
+
+
+def attachment_guidance(attachments):
+    """Don't hallucinate analysis of an attachment invisible to the text model."""
+    if not attachments:
+        return None
+    extensions = {str(getattr(a,"filename","")).rsplit(".",1)[-1].casefold() for a in attachments[:5]}
+    commands = []
+    if extensions & {"jpg","jpeg","png","webp"}:
+        commands.append("/describe_image (eligible nonpersonal cloud vision or configured local vision)")
+    if extensions & {"mp4"}:
+        commands.append("/describe_video (sampled visual frames, no audio)")
+    if extensions & {"txt","md","csv","pdf","srt","vtt"}:
+        commands.append("/read_document (private local analysis)")
+    if extensions & {"wav","mp3","ogg","flac","m4a"}:
+        commands.append("/transcribe_audio (authorised speech, local model required)")
+    if not commands:
+        return "I can't inspect that file type directly. Provide an image, MP4, supported text/PDF document or authorised speech recording."
+    return "I can see an attachment, but the text model hasn't analysed its contents. Use " + "; ".join(commands) + "."

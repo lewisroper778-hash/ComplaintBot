@@ -26,7 +26,7 @@ URL = "https://openrouter.ai/api/v1/chat/completions"
 # Deliberately conservative, not a general PII detector. Only standalone
 # impersonal educational questions can be automatically routed.
 TOPIC = re.compile(r"\b(?:maths?|arithmetic|algebra|geometry|probability|statistics|calculus|physics|chemistry|biology|science|gravity|lift|aerodynamics|aircraft|airplane|algorithm|sorting|complexity|programming|python|javascript|sql|database|computer science|thermodynamics|electricity|logic|equation|fraction|percent(?:age)?|prime|triangle|data structures?|recursion|merge sort|binary search|big[ -]o|pseudocode|computer architecture|operating systems?|machine learning|neural networks?|optimization|optimisation|economics|geology|astronomy|ecosystems?|photosynthesis|genetics|electromagnetism|mechanics|fluid dynamics|differential equations?|linear algebra|graph theory|cryptography|encryption)\b", re.I)
-PERSONAL = re.compile(r"\b(?:i|me|my|mine|we|us|our|ours|you|your|yours|he|she|his|her|they|them|their|friend|family|name|username|account|server|private|confidential|customer|password|log|address|face|voice|photo|person|people|remember|memory|discord|instagram|tiktok|youtube|employee|patient|client|company|school|home|workplace|kid|child|children|weapon|missile|explosive)\b|@|https?://|[\x00-\x1f]", re.I)
+PERSONAL = re.compile(r"\b(?:i|me|my|mine|we|us|our|ours|you|your|yours|he|she|his|her|they|them|their|friend|mate|partner|colleague|boss|teacher|sister|brother|parent|mum|dad|family|name|username|account|server|private|confidential|customer|password|log|address|face|voice|photo|person|people|remember|memory|discord|instagram|tiktok|youtube|employee|patient|client|company|school|home|workplace|kid|child|children|weapon|missile|explosive)\b|@|https?://|[\x00-\x1f]", re.I)
 ALLOWED_NAMES = {"airbus", "boeing", "python", "javascript", "sql", "cpu", "ram", "gpu", "html", "http", "linux", "windows", "newton", "euclidean", "pythagorean"}
 PREFIX = re.compile(r"^(?:(?:hey|hi|oi)\s+)?(?:(?:dodgy\s+)?dave[,!: ]+)?(?:please\s+)?(?:(?:can|could|would) you\s+)?", re.I)
 
@@ -40,6 +40,8 @@ def public_question(text):
     question = re.sub(r"^(?:explain to me|tell me about)\s+", "Explain ", question, flags=re.I)
     question = re.sub(r"(?:,?\s+please|,?\s+thanks)[.!?]*$", "", question, flags=re.I).strip()
     question = re.sub(r"\b(?:check|verify) your (?:answer|working)\b", "check the answer", question, flags=re.I)
+    if re.search(r"\b(?:explain|describe|teach)\b.{1,100}\bto\s+[a-z]+[.!?]*$", question, re.I) and not re.search(r"\bto\s+(?:beginners|students|learners)\b[.!?]*$", question, re.I):
+        return None
     if not question or followup(question) or PERSONAL.search(question) or re.search(r"\b(?:named|called|send to|contact|born|lives? (?:at|in))\b|[\"\x60]", question, re.I):
         return None
     # Avoid names / identifiers embedded in otherwise public-looking prompts.

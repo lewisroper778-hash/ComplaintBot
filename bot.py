@@ -10,7 +10,7 @@ from contextlib import suppress, asynccontextmanager
 from collections import defaultdict, OrderedDict
 
 from cloud_client import FreeCloud, prefer_cloud
-from runtime_guard import RuntimeMonitor, route_question, code_check, arithmetic_discrepancies, project_request
+from runtime_guard import RuntimeMonitor, route_question, code_check, arithmetic_discrepancies, project_request, paused_topic, attachment_guidance
 from adaptive import deep_requested, deep_allowed, safe_memory, safe_turn, group_context, available_mib, host_available_mib
 from operations import DAVE_VERSION, AdminDashboard, backup_database, minecraft_status
 from party51 import Party
@@ -683,6 +683,18 @@ class DodgyDaveBot(commands.Bot):
                             reply = "Project completed and removed." if deleted else "No matching project is saved."
                     except ValueError as exc:
                         reply = str(exc)
+                if reply is None and re.search(r"\b(?:come back to|return to|continue|finish|revisit) (?:this|that|this topic|this project) later\b", content, re.I):
+                    prior = await asyncio.to_thread(self.memory.recent, user_key, 2)
+                    previous = next((m["content"] for m in reversed(prior) if m["role"] == "user"), "")
+                    paused = paused_topic(content, previous)
+                    if paused:
+                        try:
+                            saved = await asyncio.to_thread(self.memory.save_episode, user_key, "project:" + paused[0], paused[1])
+                            if saved:
+                                reply = "I've saved this as an unfinished topic. Use /project or ask what we were working on when you're ready."
+                                store_exchange = False
+                        except ValueError:
+                            pass
                 if reply is None and phrase_choice:
                     phrase, blocked = phrase_choice
                     saved = await asyncio.to_thread(self.memory.set_speech_choice, user_key, phrase, blocked)
@@ -840,6 +852,11 @@ class DodgyDaveBot(commands.Bot):
                         reply = verified
                         if retry_previous_answer:
                             reply = "I've recalculated it from the original inputs.\n" + reply
+                if reply is None and getattr(message, "attachments", None):
+                    guidance = attachment_guidance(message.attachments)
+                    if guidance:
+                        reply = guidance
+                        store_exchange = False
                 if reply is None:
                     policy = chat_policy(content)
                     knowledge = local_knowledge_topic(content) if policy.intent == "factual" else None

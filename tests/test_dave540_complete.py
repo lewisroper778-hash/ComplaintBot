@@ -12,7 +12,7 @@ from types import SimpleNamespace
 
 from cloud_client import FreeCloud, prefer_cloud, public_question, OpenRouterFreeProvider
 from test_free_cloud import GOOD, Session, ANSWER
-from runtime_guard import RuntimeMonitor, arithmetic_discrepancies, code_check, project_request, route_question
+from runtime_guard import RuntimeMonitor, arithmetic_discrepancies, code_check, project_request, route_question, paused_topic, attachment_guidance
 from public_web import validate_url, public_ip, extract_text, fetch_public_text, WebError, PinnedResolver
 from media import document_text, speech_wav, MediaError
 from memory import ConversationMemory
@@ -87,6 +87,16 @@ class DiagnosticsTests(unittest.TestCase):
         self.assertFalse(arithmetic_discrepancies("Incorrect: 4 * 3 = 11\n```python\n4 * 3 = 11\n```"))
         self.assertEqual(code_check("```python\ndef f(:\n```"),1)
         self.assertEqual(code_check("```python\nraise RuntimeError('not executed')\n```"),0)
+    def test_followups_pause_and_direct_attachments(self):
+        from chat_policy import chat_policy, followup
+        for q in ("Dave, explain the second point", "Dave, can you expand on that?", "why did you say that", "show me the working"):
+            self.assertTrue(followup(q),q)
+            self.assertTrue(chat_policy(q).use_history,q)
+        self.assertEqual(paused_topic("Dave, let's come back to this later", "Dave, explain sorting algorithms"), ("paused explain sorting algorithms","explain sorting algorithms"))
+        self.assertIsNone(paused_topic("Dave, let's come back to this later", "My password is xyz"))
+        self.assertIn("/describe_image",attachment_guidance([SimpleNamespace(filename="photo.png")]))
+        self.assertIn("/read_document",attachment_guidance([SimpleNamespace(filename="report.pdf")]))
+
     def test_preferences(self):
         profile={"favourite_game":"Fortnite"}
         self.assertEqual(withdrawn_preference("Dave, my favourite game is no longer Fortnite",profile),"favourite_game")
