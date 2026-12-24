@@ -43,10 +43,11 @@ def register(bot, ask, identity, channel_id):
                else "That local media request failed. Check /health and the server configuration.")
         await interaction.followup.send(msg, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
-    @bot.tree.command(name="describe_image", description="Privately ask Dave about an image you explicitly attach.")
-    async def describe_image(interaction: discord.Interaction, image: discord.Attachment, question: str = "Describe this image."):
+    @bot.tree.command(name="describe_image", description="Analyse an attached image; personal images stay local.")
+    @discord.app_commands.describe(nonpersonal="True only if no faces, voices, personal/confidential data; sends to NVIDIA/OpenRouter.")
+    async def describe_image(interaction: discord.Interaction, image: discord.Attachment, question: str = "Describe this image.", nonpersonal: bool = False):
         model = os.getenv("DAVE_VISION_MODEL", "").strip()
-        if not model or not allowed(interaction):
+        if not (model or (bot.cloud.enabled and nonpersonal)) or not allowed(interaction):
             await interaction.response.send_message("Image understanding is disabled or unavailable here.", ephemeral=True)
             return
         if image.size > MAX_IMAGE:
@@ -55,10 +56,18 @@ def register(bot, ask, identity, channel_id):
         await interaction.response.defer(ephemeral=True, thinking=True)
         try:
             async with bot.media.session():
-                resource_check()
                 raw = await asyncio.wait_for(image.read(), 15)
                 encoded = await asyncio.to_thread(prepare_image, raw)
-                reply = await bot.ai.describe_image(bot.session, model, encoded, question)
+                reply = None
+                if nonpersonal and bot.cloud.enabled:
+                    reply = await bot.cloud.image(bot.session, encoded, question, nonpersonal=True)
+                    if reply:
+                        reply = "Cloud-assisted (NVIDIA/OpenRouter): " + reply
+                if not reply:
+                    if not model:
+                        raise MediaError("Cloud vision is unavailable or this image is not eligible; no local vision model is configured.")
+                    resource_check()
+                    reply = await bot.ai.describe_image(bot.session, model, encoded, question)
             await interaction.followup.send(reply[:1900], ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         except Exception as exc:
             await error(interaction, exc)

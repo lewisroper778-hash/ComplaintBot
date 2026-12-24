@@ -1,3 +1,11 @@
+## Free cloud specialist (OpenRouter)
+
+Set `OPENROUTER_API_KEY` in the ComplaintBot app environment (never commit the key). With a key, eligible standalone complex questions automatically use the pinned `nvidia/nemotron-3.5-super-vl:free` model; ordinary chat, memory, replies and personal requests remain local. Dave posts a channel notice before the first cloud request. He sends only a screened current question, never the local prompt, profile, name, or history. Screening is deliberately conservative and cannot detect all personal data: do not include it in questions. NVIDIA may collect inputs, so do not send personal or confidential information.
+
+The API request explicitly caps prompt, completion, request and image pricing at zero, disables provider fallback, and uses no paid tools. Use a dedicated unfunded key/account (no paid credits or BYOK). The persistent `cloud_quota.db` beside the memory DB counts attempts in a rolling 24-hour window (default 50, lower with `DAVE_CLOUD_DAILY_LIMIT`); no prompts are stored. The cloud route times out and automatically falls back to local inference on errors, quota exhaustion, or denied eligibility. `DAVE_CLOUD_ENABLED=false` disables it. Keep existing personal memory storage intact.
+
+For `/describe_image`, the `nonpersonal` option confirms the attachment contains no faces, personal or confidential information. Only then is cloud vision attempted; private images stay local and the existing `DAVE_VISION_MODEL` is used when configured. Without a local vision model, Dave reports that vision is unavailable when cloud is blocked. This release does not fetch Instagram/Reels or upload video automatically. The cloud model reviews questions independently but does not verify against live sources.
+
 ## Current Nemotron Q8 configuration
 
 The current default for Dave is `nemotron-3.5-bolt:e2b-q8_0` (5.0 GB model file). It is a higher-precision E2B build, not a guaranteed intelligence or performance improvement. Runtime RAM may exceed the 6 GiB Ollama container budget; test under load before deployment.
