@@ -81,7 +81,7 @@ def prepare_image(raw):
 async def subprocess_bytes(args, data, timeout, limit):
     proc = await asyncio.create_subprocess_exec(*args, stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-                env={"PATH":os.environ.get("PATH","/usr/local/bin:/usr/bin:/bin"),"LANG":"C.UTF-8","HOME":"/tmp"})
+                env={"PATH":os.environ.get("PATH","/usr/local/bin:/usr/bin:/bin"),"LANG":"C.UTF-8","HOME":"/tmp","OMP_THREAD_LIMIT":"1"})
     try:
         out, _ = await asyncio.wait_for(proc.communicate(data), timeout)
         if proc.returncode or len(out) > limit:
@@ -91,6 +91,39 @@ async def subprocess_bytes(args, data, timeout, limit):
         if proc.returncode is None:
             proc.kill()
             await proc.wait()
+
+def prepare_ocr_image(raw):
+    """Keep screenshot text legible, remove metadata, and bound pixel count."""
+    from PIL import Image, ImageOps
+    if not raw or len(raw) > MAX_IMAGE:
+        raise MediaError("Use a JPEG, PNG or WebP image under 4 MiB.")
+    try:
+        with Image.open(io.BytesIO(raw)) as im:
+            if im.format not in {"JPEG", "PNG", "WEBP"} or im.width * im.height > 16_000_000:
+                raise MediaError("Unsupported image or too many pixels (16 MP limit).")
+            im = ImageOps.exif_transpose(im)
+            im.thumbnail((2400, 2400))
+            gray = ImageOps.grayscale(im)
+            clean = Image.new("L", gray.size)
+            clean.paste(gray)
+            buf = io.BytesIO()
+            clean.save(buf, format="PNG")
+            return buf.getvalue()
+    except MediaError:
+        raise
+    except Exception:
+        raise MediaError("I couldn't decode that image.") from None
+
+async def image_text(raw):
+    """OCR only, using a bounded local subprocess. No model download or network."""
+    png = await asyncio.to_thread(prepare_ocr_image, raw)
+    try:
+        out = await subprocess_bytes(
+            ["tesseract", "stdin", "stdout", "-l", "eng", "--psm", "11"],
+            png, 15, 24000)
+    except (OSError, asyncio.TimeoutError):
+        raise MediaError("Local screenshot reading is temporarily unavailable.") from None
+    return out.decode("utf-8", "replace").strip()[:6500]
 
 async def recognise(wav, model_path):
     if not model_path or not Path(model_path).is_dir():

@@ -31,7 +31,7 @@ from memory import ConversationMemory
 from conversation import phrase_request, frustration_feedback, runtime_reply, suppress_fillers
 from morning import greeting_choice, morning_date, greeting
 from christmas import christmas_day, CHRISTMAS_MESSAGE
-from natural_media import PendingMedia, run_natural, natural_candidate
+from natural_media import IMAGE, PendingMedia, run_natural, natural_candidate
 from natural_learning import memory_control, learning_feedback, compact_context, friendship_statement
 from conversation_upgrade import retry_request, style_request, review_request, day_bounds, friendship_retraction, explicit_research, repeated_stock_phrases, generation_room
 from learning import (MAX_FILE_BYTES, explicit_save, parse_text, parse_attachment,
@@ -560,9 +560,12 @@ class DodgyDaveBot(commands.Bot):
             return
 
         content = message.content.strip()
+        images = bool(getattr(message, "attachments", None)) and all(
+            getattr(a, "filename", "").rsplit(".", 1)[-1].casefold() in IMAGE
+            for a in message.attachments)
 
         if not content:
-            if not getattr(message,"attachments",None) or ADDRESS_ONLY:
+            if not getattr(message,"attachments",None) or (ADDRESS_ONLY and not images):
                 return
             content = "Please look at this attachment."
         parent = await self.resolve_reply(message)
@@ -572,7 +575,7 @@ class DodgyDaveBot(commands.Bot):
             reply_to_dave = bool(bot_id and getattr(getattr(ref, "author", None), "id", 0) == bot_id)
             named = re.match(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave(?:[,!: ]|$)", content, re.I)
             tagged = bool(bot_id and re.match(rf"^<@!?{bot_id}>", content))
-            if not (named or tagged or reply_to_dave):
+            if not (named or tagged or reply_to_dave or images):
                 if media_enabled("DAVE_SPONTANEOUS"):
                     key=(message.channel.id,message.author.id)
                     if stop_banter_reply(content):

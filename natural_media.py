@@ -113,7 +113,7 @@ async def run_natural(bot,message,text,key):
         kind = "image" if ext in IMAGE else "video" if ext in VIDEO else "document" if ext in DOCUMENT else "audio" if ext in AUDIO else None
         if not kind: return "I can read PNG, JPEG, WebP, MP4, PDF, text, CSV, captions or authorised speech recordings.",private
         attested=speech_assertion(text) if kind=="audio" else nonpersonal_assertion(text)
-        if kind in {"image","video"} and not attested and not os.getenv("DAVE_VISION_MODEL","").strip():
+        if kind == "video" and not attested and not os.getenv("DAVE_VISION_MODEL","").strip():
             if not bot.cloud.enabled:
                 return "Image and video understanding are unavailable at the moment.",private
             bot.pending_media.set(key,kind,attachment,question,private)

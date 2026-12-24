@@ -121,7 +121,7 @@ class MediaConsentTests(unittest.IsolatedAsyncioTestCase):
         response=SimpleNamespace(send_message=AsyncMock(),defer=AsyncMock())
         interaction=SimpleNamespace(response=response,guild=SimpleNamespace(),channel_id=1)
         attachment=SimpleNamespace(read=AsyncMock(),size=1)
-        with patch.dict("os.environ",{"DAVE_VISION_MODEL":"","DAVE_VOICE":"true","DAVE_TTS":"false"}):
+        with patch.dict("os.environ",{"DAVE_VISION_MODEL":"","DAVE_IMAGE_OCR":"false","DAVE_VOICE":"true","DAVE_TTS":"false"}):
             await bot.bot.tree.get_command("describe_image").callback(interaction,attachment)
             await bot.bot.tree.get_command("voice_listen").callback(interaction,False)
             await bot.bot.tree.get_command("say").callback(interaction,"test")
