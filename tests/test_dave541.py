@@ -60,7 +60,7 @@ class ImageRouteTests(unittest.IsolatedAsyncioTestCase):
         # Register actual callbacks with a minimal command tree; no Discord login.
         class Tree:
             def command(self, **kwargs):
-                return lambda func: func
+                return lambda func: SimpleNamespace(callback=func)
         ai = SimpleNamespace(settings=SimpleNamespace(context=4096),
                              describe_image=AsyncMock(return_value="local vision"))
         bot = SimpleNamespace(tree=Tree(), cloud=SimpleNamespace(enabled=True,image=AsyncMock()),
