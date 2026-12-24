@@ -8,8 +8,8 @@ CHRISTMAS_MESSAGE=(
     "Hope Santa's been good to you, your turkey isn't drier than my jokes, "
     "and nobody's set fire to the sprouts. Have a cracking day with the people you love!\n\n"
     "Lots of love,\n"
-    "**Dodgy Dave, his long-suffering husband Harry, and their three little angels "
-    "(or so Harry insists): Chardonnay, Kevin McNugget and Barry Biscuit.** 🎅"
+    "**Dodgy Dave, Harry, and these little fucking munters: "
+    "Chardonnay, Kevin McNugget and Barry Biscuit.** 🎅"
 )
 
 def christmas_day(now=None):
