@@ -107,3 +107,53 @@ async def british_wav(text):
 
 def enabled(name):
     return os.getenv(name, "false").lower().strip() == "true"
+
+MAX_VIDEO = 8 * 1024 * 1024
+MAX_VIDEO_SECONDS = 60
+
+def video_frames(raw):
+    """Decode three bounded visual samples from an uploaded MP4; no audio or network."""
+    import json
+    import math
+    import subprocess
+    import tempfile
+    if not raw or len(raw) > MAX_VIDEO:
+        raise MediaError("Use an MP4 video under 8 MiB and at most 60 seconds.")
+    try:
+        with tempfile.TemporaryDirectory(prefix="dave-video-") as folder:
+            path = Path(folder) / "video.mp4"
+            path.write_bytes(raw)
+            info = subprocess.run(
+                ["ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
+                 "-f", "mov", "-select_streams", "v:0", "-show_entries",
+                 "stream=width,height:format=duration", "-of", "json", str(path)],
+                capture_output=True, timeout=8, check=True)
+            data = json.loads(info.stdout)
+            stream = data["streams"][0]
+            width, height = int(stream["width"]), int(stream["height"])
+            duration = float(data["format"]["duration"])
+            if (not math.isfinite(duration) or not 0 < duration <= MAX_VIDEO_SECONDS
+                    or not 0 < width <= 1920 or not 0 < height <= 1920
+                    or width * height > 1920 * 1080):
+                raise MediaError("Use a video up to 60 seconds and 1080p resolution.")
+            samples = []
+            for fraction in (.1, .5, .9):
+                at = duration * fraction
+                frame = subprocess.run(
+                    ["ffmpeg", "-nostdin", "-v", "error", "-max_alloc", "67108864",
+                     "-protocol_whitelist", "file,pipe", "-f", "mov", "-threads", "1",
+                     "-ss", f"{at:.3f}", "-i", str(path), "-map", "0:v:0",
+                     "-an", "-sn", "-dn", "-filter_threads", "1",
+                     "-vf", "scale=640:640:force_original_aspect_ratio=decrease",
+                     "-frames:v", "1", "-threads", "1", "-f", "image2pipe",
+                     "-vcodec", "mjpeg", "pipe:1"],
+                    capture_output=True, timeout=10, check=True)
+                if frame.stdout:
+                    samples.append((at, prepare_image(frame.stdout)))
+            if not samples:
+                raise MediaError("No usable video frames were decoded.")
+            return samples
+    except MediaError:
+        raise
+    except (ValueError, KeyError, IndexError, TypeError, OSError, subprocess.SubprocessError):
+        raise MediaError("I couldn't decode that MP4 within the media limits.") from None

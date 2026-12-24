@@ -4,7 +4,7 @@ import io
 import os
 from contextlib import suppress
 import discord
-from media import MediaError, MAX_IMAGE, SpeakerCapture, prepare_image, recognise, british_wav, enabled
+from media import MediaError, MAX_IMAGE, MAX_VIDEO, video_frames, SpeakerCapture, prepare_image, recognise, british_wav, enabled
 from ollama_client import InferenceError
 from adaptive import available_mib
 from chat_policy import SYSTEM_PROMPT
@@ -48,7 +48,10 @@ def register(bot, ask, identity, channel_id):
     async def describe_image(interaction: discord.Interaction, image: discord.Attachment, question: str = "Describe this image.", nonpersonal: bool = False):
         model = os.getenv("DAVE_VISION_MODEL", "").strip()
         if not (model or (bot.cloud.enabled and nonpersonal)) or not allowed(interaction):
-            await interaction.response.send_message("Image understanding is disabled or unavailable here.", ephemeral=True)
+            message = ("Cloud image analysis is enabled for eligible nonpersonal images. "
+                       "Set nonpersonal=true only if there are no faces or private/confidential details. "
+                       "Private images require a local vision model.") if allowed(interaction) and bot.cloud.enabled else "Image understanding is disabled or unavailable here."
+            await interaction.response.send_message(message, ephemeral=True)
             return
         if image.size > MAX_IMAGE:
             await interaction.response.send_message("Image exceeds the 4 MiB limit.", ephemeral=True)
@@ -68,6 +71,41 @@ def register(bot, ask, identity, channel_id):
                         raise MediaError("Cloud vision is unavailable or this image is not eligible; no local vision model is configured.")
                     resource_check()
                     reply = await bot.ai.describe_image(bot.session, model, encoded, question)
+            await interaction.followup.send(reply[:1900], ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        except Exception as exc:
+            await error(interaction, exc)
+
+    @bot.tree.command(name="describe_video", description="Describe sampled frames from an uploaded MP4 (no audio).")
+    @discord.app_commands.describe(nonpersonal="True only if no faces or personal/confidential data; frames may go to NVIDIA/OpenRouter.")
+    async def describe_video(interaction: discord.Interaction, video: discord.Attachment, nonpersonal: bool = False):
+        model = os.getenv("DAVE_VISION_MODEL", "").strip()
+        if not allowed(interaction) or not (model or (bot.cloud.enabled and nonpersonal)):
+            await interaction.response.send_message(
+                "Video analysis requires eligible nonpersonal content for free cloud analysis or a configured local vision model.", ephemeral=True)
+            return
+        if video.size > MAX_VIDEO or not video.filename.casefold().endswith(".mp4"):
+            await interaction.response.send_message("Use an MP4 under 8 MiB and up to 60 seconds.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        try:
+            async with bot.media.session():
+                available = available_mib()
+                if available is None or available < 512:
+                    raise MediaError("Memory headroom is too low for video decoding.")
+                raw = await asyncio.wait_for(video.read(), 15)
+                frames = await asyncio.to_thread(video_frames, raw)
+                reply = None
+                if nonpersonal and bot.cloud.enabled:
+                    reply = await bot.cloud.frames(bot.session, frames, nonpersonal=True)
+                    if reply:
+                        reply = "Cloud-assisted, sampled video frames only (no audio): " + reply
+                if not reply:
+                    if not model:
+                        raise MediaError("Cloud video analysis is unavailable; no local vision model is configured.")
+                    resource_check()
+                    at, image = frames[len(frames)//2]
+                    reply = await bot.ai.describe_image(bot.session, model, image, "Describe this single video frame.")
+                    reply = f"Local analysis of one frame at {at:.1f}s only (no audio): " + reply
             await interaction.followup.send(reply[:1900], ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         except Exception as exc:
             await error(interaction, exc)

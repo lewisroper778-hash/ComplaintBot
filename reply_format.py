@@ -80,6 +80,27 @@ def discord_chunks(text, limit=1900):
     return chunks
 
 
+def discord_code_chunks(text, limit=1900):
+    """Keep Markdown code fences balanced when splitting long Discord replies."""
+    if "```" not in text:
+        return discord_chunks(text, limit)
+    limit = max(120, min(1900, int(limit)))
+    # Reserve room for a closing and a reopened fence. Preserve code line whitespace.
+    raw = discord_chunks(text, limit - 32)
+    result = []
+    language = None
+    for part in raw:
+        prefix = "" if language is None else "```" + language + "\n"
+        for match in re.finditer(r"```([^\n`]*)", part):
+            if language is None:
+                candidate = match.group(1).strip()
+                language = candidate if re.fullmatch(r"[A-Za-z0-9_+-]{0,15}", candidate) else ""
+            else:
+                language = None
+        result.append(prefix + part + ("\n```" if language is not None else ""))
+    return result
+
+
 def repeated_tail(text):
     """Detect a 3x repeated tail phrase, including punctuation variations."""
     matches = list(re.finditer(r"\w+", text.casefold()))
@@ -116,7 +137,7 @@ def discord_math(text):
     """Render common LaTeX arithmetic as readable Discord text, not code."""
     def render(match):
         value = next(g for g in match.groups() if g is not None)
-        if not re.search(r"\\[A-Za-z]+|[=+*/^×÷]|\d\s*[-%]", value):
+        if not re.search(r"\\[A-Za-z]+|[=+*/^×÷]|\d\s*[-%]|\bO\([^()\n]+\)|^[a-zA-Z]$", value):
             return match.group(0)  # e.g. currency, not an equation
         for _ in range(4):
             value = re.sub(r"\\(?:text|mathrm|mathbf)\{([^{}]*)\}", r"\1", value)
@@ -125,7 +146,7 @@ def discord_math(text):
         substitutions = {"times":"×", "cdot":"×", "div":"÷", "approx":"≈",
                          "leq":"≤", "geq":"≥", "neq":"≠", "pm":"±",
                          "lfloor":"⌊", "rfloor":"⌋", "lceil":"⌈", "rceil":"⌉",
-                         "left":"", "right":"", "quad":" ", "qquad":" "}
+                         "left":"", "right":"", "quad":" ", "qquad":" ", "log":"log", "ln":"ln"}
         value = re.sub(r"\\([A-Za-z]+)", lambda m: substitutions.get(m[1], m[0]), value)
         return value.replace(r"\%", "%").replace(r"\,", " ").replace(r"\ ", " ")
     return "".join(part if i % 2 else _MATH_SPAN.sub(render, part)
