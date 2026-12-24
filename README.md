@@ -1,3 +1,23 @@
+## Current Nemotron Q8 configuration
+
+The current default for Dave is `nemotron-3.5-bolt:e2b-q8_0` (5.0 GB model file). It is a higher-precision E2B build, not a guaranteed intelligence or performance improvement. Runtime RAM may exceed the 6 GiB Ollama container budget; test under load before deployment.
+
+On TrueNAS, pull the model in the Ollama container first and set these environment variables in the **ComplaintBot** app:
+
+```dotenv
+OLLAMA_MODEL=nemotron-3.5-bolt:e2b-q8_0
+OLLAMA_NUM_CTX=4096
+OLLAMA_KEEP_ALIVE=-1
+OLLAMA_PRELOAD=true
+OLLAMA_CONCURRENCY=1
+OLLAMA_GPU_LAYERS=0
+OLLAMA_NUM_THREADS=6
+```
+
+Explicit old environment variables still override the code defaults. On the **Ollama** app set `OLLAMA_NUM_PARALLEL=1` and `OLLAMA_MAX_LOADED_MODELS=1`; set its memory limit to 6 GiB only if the host has sufficient headroom. With indefinite keep-alive and preload enabled, Dave checks Ollama every two minutes and reloads the model if no runner is loaded. It avoids evicting other models during those checks and never downloads models automatically.
+
+Keep the existing `/data` mount and SQLite database unchanged. Check `ollama ps`, `docker stats` and response time after switching. If the new model is too slow or exceeds the RAM allowance, set `OLLAMA_MODEL=nemotron-3.5-bolt:e2b` and optionally reduce `OLLAMA_NUM_CTX=2048` and `OLLAMA_NUM_THREADS=4`. Older release notes below describe historical defaults.
+
 # ComplaintBot
 
 A Discord conversational and complaint-roasting bot that uses your existing Ollama server.

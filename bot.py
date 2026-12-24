@@ -35,7 +35,7 @@ from personality import PersonalitySettings, extract_fact, tone_instruction, ser
 from research import (ResearchClient, ResearchSettings, auto_research, clean_query,
                       research_response, UNAVAILABLE, local_knowledge_topic, ResearchPresentation, wants_source_links, source_followup)
 from ollama_client import (InferenceError, InferenceSettings, OllamaClient,
-                           model_family, compact_prompt_model, route_temperature, supports_preview)
+                           model_family, compact_prompt_model, route_temperature, supports_preview, DEFAULT_MODEL)
 
 import aiohttp
 import discord
@@ -64,7 +64,7 @@ OLLAMA_URL = os.getenv(
     "http://192.168.0.169:30068"
 ).rstrip("/")
 
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "nemotron-3.5-bolt:e2b")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", DEFAULT_MODEL)
 INFERENCE_SETTINGS = InferenceSettings.from_env(OLLAMA_MODEL)
 PRELOAD_MODEL = os.getenv("OLLAMA_PRELOAD", "true" if INFERENCE_SETTINGS.indefinite else "false").strip().lower() == "true"
 RESEARCH_SETTINGS = ResearchSettings.from_env()
@@ -242,11 +242,22 @@ class DodgyDaveBot(commands.Bot):
             try:
                 await self.ai.preload(self.session)
                 log.info("Ollama model preloaded: %s", OLLAMA_MODEL)
-                return
+                break
             except Exception:
                 log.warning("Ollama startup preload failed (attempt %s/3)", attempt + 1)
                 if attempt < 2:
                     await asyncio.sleep(15)
+        # Keep finite/disabled keep-alive policies unchanged. With indefinite
+        # residence, recover after an independent Ollama update or restart.
+        if not INFERENCE_SETTINGS.indefinite:
+            return
+        while not self.is_closed():
+            await asyncio.sleep(120)
+            try:
+                if await self.ai.restore_if_idle(self.session):
+                    log.info("Ollama model restored after unload: %s", OLLAMA_MODEL)
+            except Exception:
+                log.warning("Ollama residency check failed; retrying in 120 seconds")
 
     async def reminder_loop(self):
         await self.wait_until_ready()
