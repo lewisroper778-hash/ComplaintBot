@@ -19,6 +19,10 @@ class BrainTests(unittest.TestCase):
     def test_identity_is_configured_and_honest(self):
         identity = DaveIdentity()
         self.assertIn("gay", identity.reply("Dave, are you gay?", {}, SETTINGS))
+        self.assertIn("24", identity.reply("How old are you?", {}, SETTINGS))
+        self.assertIn("Harry", identity.reply("Who is your husband?", {}, SETTINGS))
+        self.assertIn("Kevin McNugget", identity.reply("What are your kids called?", {}, SETTINGS))
+        self.assertIsNone(identity.reply("Who is my husband?", {}, SETTINGS))
         self.assertIn("AI", identity.reply("What are you?", {}, SETTINGS))
         self.assertEqual(identity.reply("Who are you?", {}, SETTINGS), "I'm Dave ya fucking muppet")
         self.assertEqual(identity.reply("Dave, what is your name?", {}, SETTINGS), "I'm Dave ya fucking muppet")

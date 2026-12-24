@@ -98,7 +98,7 @@ class Operations51(unittest.IsolatedAsyncioTestCase):
             headers={"Authorization":"Basic "+base64.b64encode(("dave:"+"x"*32).encode()).decode()}
             result=await client.get("/health",headers=headers)
             self.assertEqual(result.status,200)
-            self.assertEqual((await result.json())["version"],"5.3.0")
+            self.assertEqual((await result.json())["version"],"5.4.0")
             self.assertEqual(result.headers["Cache-Control"],"no-store")
     async def test_minecraft_mock_status(self):
         async def handler(reader,writer):
@@ -116,7 +116,7 @@ class Operations51(unittest.IsolatedAsyncioTestCase):
             server.close();await server.wait_closed()
 
 class Bot51(unittest.IsolatedAsyncioTestCase):
-    async def test_notice_and_durable_optout(self):
+    async def test_silent_enrolment_and_durable_optout(self):
         from contextlib import asynccontextmanager
         import bot
         @asynccontextmanager
@@ -132,7 +132,7 @@ class Bot51(unittest.IsolatedAsyncioTestCase):
                 reference=None,reply=AsyncMock(),content="Dave my favourite plane is A321")
             with patch.object(bot,"COMPLAINT_CHANNEL_ID",11),patch.object(bot,"COOLDOWN_SECONDS",0):
                 await b.on_message(message)
-                self.assertIn("remember ordinary preferences",message.reply.call_args.args[0])
+                message.reply.assert_not_awaited()
                 self.assertEqual(b.memory.facts((11,22))["favourite_aircraft"],"A321")
                 message.reply.reset_mock()
                 b.memory.set_profile((11,22),False)

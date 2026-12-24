@@ -76,6 +76,7 @@ def continuation(text):
 def followup(text):
     text = re.sub(r"^dave[,!: ]+\s*", "", text.strip(), flags=re.I)
     return bool(_FOLLOWUP.search(text) or _CORRECTION.search(text) or revision(text) or continuation(text) or referential_followup(text)
+                or re.search(r"^(?:(?:can|could|would) you )?(?:expand on (?:that|this|it)|show (?:me )?(?:the|your) working|explain (?:the )?(?:first|second|third|last|next) (?:part|point|step)|why did you say that|same (?:thing )?for (?:that|this|it)|what (?:if|about) (?:it|that|this) (?:was|were|had|is))\b", text, re.I)
                 or re.search(r"\b(?:of them|of those|of it|left now|have (?:i|we) got left|(?:do i|do we) have left|previous (?:answer|question|message|calculation)|original question|your (?:last|earlier) (?:answer|reply)|recalculate|correct your answer)\b", text, re.I))
 
 
