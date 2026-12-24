@@ -81,8 +81,12 @@ def register(bot, ask, identity, channel_id):
     @discord.app_commands.describe(nonpersonal="True only if no faces, voices, personal/confidential data; sends to NVIDIA/OpenRouter.")
     async def describe_image(interaction: discord.Interaction, image: discord.Attachment, question: str = "Describe this image.", nonpersonal: bool = False):
         model = os.getenv("DAVE_VISION_MODEL", "").strip()
+        ocr_enabled = os.getenv("DAVE_IMAGE_OCR", "true").strip().lower() == "true"
         if not allowed(interaction):
             await interaction.response.send_message("Image understanding is unavailable in this channel.", ephemeral=True)
+            return
+        if not (model or ocr_enabled or (bot.cloud.enabled and nonpersonal)):
+            await interaction.response.send_message("Image understanding is disabled or unavailable here.", ephemeral=True)
             return
         if image.size > MAX_IMAGE:
             await interaction.response.send_message("Image exceeds the 4 MiB limit.", ephemeral=True)
@@ -106,7 +110,7 @@ def register(bot, ask, identity, channel_id):
                     reply = await bot.cloud.image(bot.session, encoded, question, nonpersonal=True)
                     if reply:
                         reply = "Cloud-assisted (NVIDIA/OpenRouter): " + reply
-                if not reply:
+                if not reply and ocr_enabled:
                     text = await image_text(raw)
                     # Avoid inventing a photo description from stray OCR characters.
                     if len(re.findall(r"[A-Za-z]{2,}", text)) >= 3:
@@ -116,6 +120,8 @@ def register(bot, ask, identity, channel_id):
                             reply = "I found readable text in the screenshot, but my local chat model isn't available to interpret it right now."
                     else:
                         reply = "I can read screenshots with text, but I can't reliably describe this photo without a local vision model."
+                if not reply:
+                    reply = "Image understanding is unavailable at the moment."
             await interaction.followup.send(reply[:1900], ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         except Exception as exc:
             await error(interaction, exc)

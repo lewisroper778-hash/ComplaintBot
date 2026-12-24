@@ -28,7 +28,7 @@ Annual greeting: on 25 December at 09:00 UK time (a check every 15 seconds, catc
 ## Dave 5.4.1 hotfix
 
 - Family banter recognises Harry as Dave's fictional husband, the three children, status questions and the Christmas divorce/milk joke. It does not assign real relationships to members or force jokes in serious chat.
-- Screenshots and photos respond immediately in ordinary chat, without a confirmation phrase; offline OCR requires no extra LLM. Local vision remains optional for non-text photos. Existing SQLite memory, Christmas eligibility/scheduling, video path, and cloud consent constraints are unchanged.
+- Screenshots and photos respond immediately in ordinary chat, without a confirmation phrase; offline OCR requires no extra LLM (DAVE_IMAGE_OCR=false disables OCR). Local vision remains optional for non-text photos. Existing SQLite memory, Christmas eligibility/scheduling, video path, and cloud consent constraints are unchanged.
 
 ## Dave 5.4.0 readiness and advanced tools
 

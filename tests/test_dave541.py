@@ -73,7 +73,7 @@ class ImageRouteTests(unittest.IsolatedAsyncioTestCase):
         buffer=io.BytesIO(); Image.new("RGB",(50,50),"white").save(buffer,format="PNG")
         raw=buffer.getvalue()
         attachment=SimpleNamespace(size=len(raw),filename="screenshot.png",read=AsyncMock(return_value=raw))
-        with patch.dict("os.environ",{"DAVE_VISION_MODEL":""}), \
+        with patch.dict("os.environ",{"DAVE_VISION_MODEL":"","DAVE_IMAGE_OCR":"true"}), \
              patch("media_commands.available_mib",return_value=8192), \
              patch("media_commands.image_text",AsyncMock(return_value="Harry says Dave divorced him before Christmas")):
             await handlers["describe_image"](interaction,attachment,"What do you say?",False)
