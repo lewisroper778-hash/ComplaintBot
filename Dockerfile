@@ -5,6 +5,6 @@ COPY requirements.txt requirements-voice.txt ./
 RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg espeak-ng libopus0 \
     && rm -rf /var/lib/apt/lists/* \
     && pip install --no-cache-dir -r requirements.txt -r requirements-voice.txt
-COPY bot.py memory.py ollama_client.py calculator.py chat_policy.py research.py reply_format.py personality.py companion.py entertainment.py instant_banter.py mentions.py brain.py intelligence.py media.py media_commands.py media_worker.py adaptive.py operations.py party51.py learning.py conversation.py morning.py natural_learning.py conversation_upgrade.py reasoning_tools.py ./
+COPY bot.py cloud_client.py memory.py ollama_client.py calculator.py chat_policy.py research.py reply_format.py personality.py companion.py entertainment.py instant_banter.py mentions.py brain.py intelligence.py media.py media_commands.py media_worker.py adaptive.py operations.py party51.py learning.py conversation.py morning.py natural_learning.py conversation_upgrade.py reasoning_tools.py ./
 CMD ["python", "bot.py"]
 

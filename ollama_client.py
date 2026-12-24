@@ -10,6 +10,8 @@ from reply_format import finish_generation, repeated_tail, join_continuation, LE
 
 log = logging.getLogger(__name__)
 
+DEFAULT_MODEL = "nemotron-3.5-bolt:e2b-q8_0"
+
 
 @dataclass(frozen=True)
 class InferenceSettings:
@@ -41,15 +43,16 @@ class InferenceSettings:
     @classmethod
     def from_env(cls, model=""):
         nemotron = model_family(model) == "nemotron-3.5-bolt"
+        q8 = model.strip().casefold() == DEFAULT_MODEL
         return cls(
             timeout=int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "300")),
-            context=int(os.getenv("OLLAMA_NUM_CTX", "2048" if nemotron else "4096")),
+            context=int(os.getenv("OLLAMA_NUM_CTX", "2048" if nemotron and not q8 else "4096")),
             keep_alive=os.getenv("OLLAMA_KEEP_ALIVE", "-1" if nemotron else "30m"),
             concurrency=int(os.getenv("OLLAMA_CONCURRENCY", "1")),
             queue_size=int(os.getenv("OLLAMA_QUEUE_SIZE", "2")),
             queue_timeout=int(os.getenv("OLLAMA_QUEUE_TIMEOUT_SECONDS", "20")),
             gpu_layers=int(os.getenv("OLLAMA_GPU_LAYERS", "0")),
-            threads=int(os.getenv("OLLAMA_NUM_THREADS", "4")),
+            threads=int(os.getenv("OLLAMA_NUM_THREADS", "6" if q8 else "4")),
         )
 
 
@@ -242,16 +245,35 @@ class OllamaClient:
     async def preload(self, session):
         """Warm the configured runner without generating text or changing memory."""
         async with self._slots:
-            async with asyncio.timeout(self.settings.timeout):
-                payload = {"model": self.model, "keep_alive": self.settings.keep_alive_api,
-                           "stream": False, "options": {
-                               "num_ctx": self.settings.context,
-                               "num_gpu": self.settings.gpu_layers,
-                               "num_thread": self.settings.threads}}
-                async with session.post(f"{self.url}/api/generate", json=payload) as response:
+            await self._preload_unlocked(session)
+
+    async def _preload_unlocked(self, session):
+        async with asyncio.timeout(self.settings.timeout):
+            payload = {"model": self.model, "keep_alive": self.settings.keep_alive_api,
+                       "stream": False, "options": {
+                           "num_ctx": self.settings.context,
+                           "num_gpu": self.settings.gpu_layers,
+                           "num_thread": self.settings.threads}}
+            async with session.post(f"{self.url}/api/generate", json=payload) as response:
+                body = await response.json(content_type=None)
+                if response.status >= 400 or not isinstance(body, dict) or body.get("error") or not body.get("done"):
+                    raise InferenceError("server", response.status)
+
+    async def restore_if_idle(self, session):
+        """Restore an indefinite runner after Ollama restarts, without evicting
+        another loaded model or queuing behind an active Dave request."""
+        if not self.settings.indefinite or self._admitted or self._slots.locked():
+            return False
+        async with self._slots:
+            async with asyncio.timeout(min(self.settings.timeout, 10)):
+                async with session.get(f"{self.url}/api/ps") as response:
                     body = await response.json(content_type=None)
-                    if response.status >= 400 or not isinstance(body, dict) or body.get("error") or not body.get("done"):
+                    if response.status >= 400 or not isinstance(body, dict) or body.get("error") or not isinstance(body.get("models"), list):
                         raise InferenceError("server", response.status)
+                    if body["models"] or self._admitted:
+                        return False
+            await self._preload_unlocked(session)
+            return True
 
     async def describe_image(self, session, model, encoded, question):
         """Use the text inference gate; unload vision after the one-off request."""

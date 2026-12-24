@@ -9,6 +9,7 @@ import re
 from contextlib import suppress, asynccontextmanager
 from collections import defaultdict, OrderedDict
 
+from cloud_client import FreeCloud, public_question
 from adaptive import deep_requested, deep_allowed, safe_memory, safe_turn, group_context, available_mib
 from operations import DAVE_VERSION, AdminDashboard, backup_database, minecraft_status
 from party51 import Party
@@ -35,7 +36,7 @@ from personality import PersonalitySettings, extract_fact, tone_instruction, ser
 from research import (ResearchClient, ResearchSettings, auto_research, clean_query,
                       research_response, UNAVAILABLE, local_knowledge_topic, ResearchPresentation, wants_source_links, source_followup)
 from ollama_client import (InferenceError, InferenceSettings, OllamaClient,
-                           model_family, compact_prompt_model, route_temperature, supports_preview)
+                           model_family, compact_prompt_model, route_temperature, supports_preview, DEFAULT_MODEL)
 
 import aiohttp
 import discord
@@ -64,7 +65,7 @@ OLLAMA_URL = os.getenv(
     "http://192.168.0.169:30068"
 ).rstrip("/")
 
-OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", "nemotron-3.5-bolt:e2b")
+OLLAMA_MODEL = os.getenv("OLLAMA_MODEL", DEFAULT_MODEL)
 INFERENCE_SETTINGS = InferenceSettings.from_env(OLLAMA_MODEL)
 PRELOAD_MODEL = os.getenv("OLLAMA_PRELOAD", "true" if INFERENCE_SETTINGS.indefinite else "false").strip().lower() == "true"
 RESEARCH_SETTINGS = ResearchSettings.from_env()
@@ -139,6 +140,8 @@ class DodgyDaveBot(commands.Bot):
         self.chat_errors = 0
         self.chat_replies = 0
         self.media = MediaGate()
+        self.cloud = FreeCloud()
+        self.cloud_notified_channels = set()
         self.spontaneous = SpontaneousBanter()
         self.checks = 0
         self.check_failures = 0
@@ -242,11 +245,22 @@ class DodgyDaveBot(commands.Bot):
             try:
                 await self.ai.preload(self.session)
                 log.info("Ollama model preloaded: %s", OLLAMA_MODEL)
-                return
+                break
             except Exception:
                 log.warning("Ollama startup preload failed (attempt %s/3)", attempt + 1)
                 if attempt < 2:
                     await asyncio.sleep(15)
+        # Keep finite/disabled keep-alive policies unchanged. With indefinite
+        # residence, recover after an independent Ollama update or restart.
+        if not INFERENCE_SETTINGS.indefinite:
+            return
+        while not self.is_closed():
+            await asyncio.sleep(120)
+            try:
+                if await self.ai.restore_if_idle(self.session):
+                    log.info("Ollama model restored after unload: %s", OLLAMA_MODEL)
+            except Exception:
+                log.warning("Ollama residency check failed; retrying in 120 seconds")
 
     async def reminder_loop(self):
         await self.wait_until_ready()
@@ -973,23 +987,44 @@ class DodgyDaveBot(commands.Bot):
                             temperature = route_temperature(OLLAMA_MODEL, policy.temperature,
                                                             decision.mode, tone_intent)
                             requested = bool(retry_previous_answer) or deep_requested(content,policy.intent) or check_requested(content,policy.intent,automatic=True)
-                            checking = requested and deep_allowed(self.ai)
-                            if requested and not checking:
-                                self.deep_deferred += 1
-                            if checking:
-                                budget = min(budget, 480)
-                            reply = await ask_live(messages, temperature,
-                                                   min(budget, MAX_GENERATION_TOKENS),
-                                                   show_progress if STREAM_REPLIES and not checking and not blocked_phrases and not (repeat_fillers and filter_style) else None)
-                            if checking and deep_allowed(self.ai) and len(reply)<=1800:
+                            cloud_reply = None
+                            if (requested and self.cloud.enabled and public_question(content)
+                                    and not message.reference and not retry_previous_answer
+                                    and not getattr(message, "attachments", [])
+                                    and not getattr(message, "mentions", [])
+                                    and not isinstance(message.channel, discord.DMChannel)):
+                                # No private prompt, profile, previous answer, usernames,
+                                # or conversation history is included in the cloud call.
                                 try:
-                                    reply = await checked_answer(ask_ollama, messages, reply)
-                                    self.checks += 1
-                                except InferenceError:
-                                    self.check_failures += 1
-                                    reply += "\n(I couldn't complete the extra review.)"
-                            elif checking:
-                                self.deep_deferred += 1
+                                    if message.channel.id not in self.cloud_notified_channels:
+                                        await message.channel.send(
+                                            "Standalone non-personal complex questions may use the free OpenRouter/NVIDIA cloud service. "
+                                            "NVIDIA may log inputs. Don't include personal or confidential information.",
+                                            allowed_mentions=discord.AllowedMentions.none())
+                                        self.cloud_notified_channels.add(message.channel.id)
+                                    cloud_reply = await self.cloud.answer(self.session, content)
+                                except discord.HTTPException:
+                                    pass  # Without a delivered notice, stay local.
+                            if cloud_reply:
+                                reply = cloud_reply + "\n*(Cloud-assisted; not independently source-verified.)*"
+                            else:
+                                checking = requested and deep_allowed(self.ai)
+                                if requested and not checking:
+                                    self.deep_deferred += 1
+                                if checking:
+                                    budget = min(budget, 480)
+                                reply = await ask_live(messages, temperature,
+                                                       min(budget, MAX_GENERATION_TOKENS),
+                                                       show_progress if STREAM_REPLIES and not checking and not blocked_phrases and not (repeat_fillers and filter_style) else None)
+                                if checking and deep_allowed(self.ai) and len(reply)<=1800:
+                                    try:
+                                        reply = await checked_answer(ask_ollama, messages, reply)
+                                        self.checks += 1
+                                    except InferenceError:
+                                        self.check_failures += 1
+                                        reply += "\n(I couldn't complete the extra review.)"
+                                elif checking:
+                                    self.deep_deferred += 1
                 else:
                     log.info("Chat route=%s (no inference)", "boundary_ack" if boundary_reply else "local_utility")
                 if blocked_phrases and not phrase_choice:
@@ -1606,6 +1641,7 @@ async def health_command(interaction: discord.Interaction):
             f"Last prompt/output tokens {ai.last_prompt_tokens if ai else 0}/{ai.last_output_tokens if ai else 0} | last latency {ai.last_latency if ai else 0:.1f}s\n"
             f"Deep reviews {bot.checks}, deferred {bot.deep_deferred}, incomplete {bot.check_failures} | Media completed {bot.media.completed}, failed {bot.media.failed}\n"
             f"Voice {media_enabled('DAVE_VOICE')} | TTS {media_enabled('DAVE_TTS')} | Vision {bool(os.getenv('DAVE_VISION_MODEL', '').strip())} | Media busy {bot.media.lock.locked()}\n"
+            f"Free cloud {bot.cloud.enabled} | cloud completions {bot.cloud.completed}, fallbacks {bot.cloud.fallbacks} | "
             f"Research lookups {bot.research.lookups}, cached {bot.research.cache_hits} | "
             f"Reminder worker {'running' if bot.reminder_task and not bot.reminder_task.done() else 'stopped'}")
     await interaction.response.send_message(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
@@ -1630,7 +1666,7 @@ async def botstatus(interaction: discord.Interaction):
         f"CPU threads: {INFERENCE_SETTINGS.threads} | "
         f"Keep-alive: {INFERENCE_SETTINGS.keep_alive} | "
         f"Research: {RESEARCH_SETTINGS.mode} | Wikipedia: {RESEARCH_SETTINGS.wikipedia} | "
-        f"Web search: {bool(RESEARCH_SETTINGS.brave_key)} | "
+        f"Web search: {bool(RESEARCH_SETTINGS.brave_key)} | Free cloud: {bot.cloud.enabled} | "
         f"Streaming: {STREAM_REPLIES and supports_preview(OLLAMA_MODEL)} | Instant banter: {INSTANT_BANTER} | Personal profiles: notice + opt-out; Intelligent / Deep Thinking",
         ephemeral=True
     )
