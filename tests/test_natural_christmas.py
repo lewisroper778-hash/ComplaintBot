@@ -49,19 +49,33 @@ class NaturalMediaTests(unittest.IsolatedAsyncioTestCase):
     def message(self,filename=None,user=2):
         return SimpleNamespace(guild=SimpleNamespace(),author=SimpleNamespace(id=user),channel=SimpleNamespace(id=11),
             attachments=[SimpleNamespace(filename=filename)] if filename else [])
-    async def test_normal_document_image_confirmation_and_isolation(self):
+    async def test_normal_image_direct_local_and_inline_cloud_assertion(self):
         with patch.dict("os.environ",{"DAVE_VISION_MODEL":""}):
-            msg=self.message("public.png")
+            msg=self.message("photo.png")
             result=await run_natural(self.bot,msg,"Dave, what's in this?",(11,2))
-            self.assertIn("nonpersonal",result[0])
-            self.assertFalse(hasattr(self,"image_call"))
-            self.assertIsNone(await run_natural(self.bot,self.message(user=3),"Dave, it's nonpersonal",(11,3)))
-            result=await run_natural(self.bot,self.message(),"Dave, it's nonpersonal",(11,2))
+            self.assertEqual(result,("Image result",False))
+            self.assertEqual(self.image_call,(msg.attachments[0],"what's in this?",False))
+            self.assertFalse(self.bot.pending_media.items)
+            result=await run_natural(self.bot,msg,"",(11,2))
+            self.assertEqual(result,("Image result",False))
+            self.assertFalse(self.image_call[2])
+            result=await run_natural(self.bot,msg,"Dave, read this privately",(11,2))
+            self.assertEqual(result,("Image result",True))
+            self.assertFalse(self.image_call[2])
+            result=await run_natural(self.bot,msg,"Dave, it's nonpersonal; read the text",(11,2))
             self.assertEqual(result,("Image result",False))
             self.assertTrue(self.image_call[2])
-            self.assertIsNone(await run_natural(self.bot,self.message(),"Dave, it's nonpersonal",(11,2)))
+            self.assertEqual(self.image_call[1],"Read the text.")
+            self.assertIsNone(await run_natural(self.bot,self.message(user=3),"Dave, it's nonpersonal",(11,3)))
             result=await run_natural(self.bot,self.message("report.pdf"),"Dave, read this privately",(11,2))
             self.assertEqual(result,("Local document result",True))
+
+    async def test_video_still_requires_cloud_eligibility(self):
+        with patch.dict("os.environ",{"DAVE_VISION_MODEL":""}):
+            result=await run_natural(self.bot,self.message("clip.mp4"),"Dave, what's in this?",(11,2))
+            self.assertIn("nonpersonal", result[0])
+            self.assertTrue(self.bot.pending_media.items)
+            self.assertIsNone(await run_natural(self.bot,self.message(user=3),"Dave, it's nonpersonal",(11,3)))
     async def test_transcript_web_social_route(self):
         self.assertEqual(await run_natural(self.bot,self.message(),"Dave, summarise this transcript: My supplied captions",(11,2)),("Transcript result",False))
         self.assertEqual(self.transcript,"My supplied captions")

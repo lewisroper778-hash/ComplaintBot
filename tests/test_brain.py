@@ -126,6 +126,9 @@ class BrainDiscordTests(unittest.IsolatedAsyncioTestCase):
                  patch.object(bot,"ask_live",AsyncMock(return_value="B cannot contain C, so no.")) as ai, \
                  patch.object(bot,"research_answer",AsyncMock()) as research:
                 for text, expected in (("Dave, who are you?", "I'm Dave ya fucking muppet"), ("Dave, are you gay?", "gay"), ("Dave, what are your pronouns?", "he/him"),
+                                       ("have, hows your husband harry", "Harry"),
+                                       ("Dave, Harry says you've divorced him before Christmas, and he's absolutely fuming. What have you got to say for yourself?", "Never!"),
+                                       ("ooft dave, harry is not impressed", "Harry"),
                                        ("How many Rs are in strawberry?", "**3**"), ("Tell me a joke", None)):
                     await instance.on_message(msg(text))
                     answer = instance.deliver.call_args.args[2]
@@ -141,7 +144,7 @@ class BrainDiscordTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("verify arithmetic and units", prompt)
                 self.assertEqual(ai.call_args.args[1], .1)
                 research.assert_not_awaited()
-                self.assertEqual(instance.memory.count((11,22)),6)
+                self.assertEqual(instance.memory.count((11,22)),9)
 
 
 if __name__ == "__main__":
