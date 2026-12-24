@@ -14,7 +14,7 @@ class ChristmasTests(unittest.TestCase):
         for h,m,expected in ((8,59,None),(9,0,"2026-12-25"),(9,59,"2026-12-25"),(10,0,None)):
             self.assertEqual(christmas_day(datetime(2026,12,25,h,m,tzinfo=timezone.utc)),expected)
         self.assertIsNone(christmas_day(datetime(2026,12,24,9,0,tzinfo=timezone.utc)))
-        for name in ("@everyone","Dodgy Dave","Karen","Chardonnay","Kevin McNugget","Barry Biscuit"):
+        for name in ("@everyone","Dodgy Dave","Harry","Chardonnay","Kevin McNugget","Barry Biscuit"):
             self.assertIn(name,CHRISTMAS_MESSAGE)
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/"m.db";m=ConversationMemory(path,automatic=True);m.initialize()
