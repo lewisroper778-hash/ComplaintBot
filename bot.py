@@ -10,7 +10,8 @@ from contextlib import suppress, asynccontextmanager
 from collections import defaultdict, OrderedDict
 
 from cloud_client import FreeCloud, prefer_cloud
-from adaptive import deep_requested, deep_allowed, safe_memory, safe_turn, group_context, available_mib
+from runtime_guard import RuntimeMonitor, route_question, code_check, arithmetic_discrepancies, project_request
+from adaptive import deep_requested, deep_allowed, safe_memory, safe_turn, group_context, available_mib, host_available_mib
 from operations import DAVE_VERSION, AdminDashboard, backup_database, minecraft_status
 from party51 import Party
 from intelligence import SpontaneousBanter, check_requested, checked_answer
@@ -33,7 +34,7 @@ from conversation_upgrade import retry_request, style_request, review_request, d
 from learning import (MAX_FILE_BYTES, explicit_save, parse_text, parse_attachment,
                       is_memory_overview, missile_refusal, clean as clean_memory_text)
 from reply_format import format_reply, discord_chunks, discord_math, discord_code_chunks
-from personality import PersonalitySettings, extract_fact, tone_instruction, serious_context, reply_context, FIELDS, banter_decision, relevant_running_joke, entertainment_style, stop_banter_reply, context_mode, memory_request, retract_joke, relevant_profile, corrected_preference
+from personality import PersonalitySettings, extract_fact, tone_instruction, serious_context, reply_context, FIELDS, banter_decision, relevant_running_joke, entertainment_style, stop_banter_reply, context_mode, memory_request, retract_joke, relevant_profile, corrected_preference, withdrawn_preference
 from research import (ResearchClient, ResearchSettings, auto_research, clean_query,
                       research_response, UNAVAILABLE, local_knowledge_topic, ResearchPresentation, wants_source_links, source_followup)
 from ollama_client import (InferenceError, InferenceSettings, OllamaClient,
@@ -142,6 +143,8 @@ class DodgyDaveBot(commands.Bot):
         self.chat_replies = 0
         self.media = MediaGate()
         self.cloud = FreeCloud()
+        self.monitor = RuntimeMonitor()
+        self.monitor_task = None
         self.cloud_notified_channels = set()
         self.spontaneous = SpontaneousBanter()
         self.checks = 0
@@ -184,6 +187,7 @@ class DodgyDaveBot(commands.Bot):
             await self.tree.sync()
             log.info("Synced global slash commands")
         self.reminder_task = asyncio.create_task(self.reminder_loop())
+        self.monitor_task = asyncio.create_task(self.monitor_loop())
         if os.getenv("DAVE_MORNING_GREETINGS","true").lower()=="true":
             self.morning_task = asyncio.create_task(self.morning_loop())
         if os.getenv("DAVE_BACKUPS","true").lower()=="true":
@@ -200,13 +204,23 @@ class DodgyDaveBot(commands.Bot):
         if PRELOAD_MODEL and INFERENCE_SETTINGS.keep_alive_api != 0:
             self.preload_task = asyncio.create_task(self.warm_model())
 
+    async def monitor_loop(self):
+        while not self.is_closed():
+            self.monitor.sample()
+            await asyncio.sleep(20)
+
     async def backup_loop(self):
         while not self.is_closed():
+            if self.pending_chat or (self.ai and self.ai._admitted) or self.media.lock.locked():
+                await asyncio.sleep(60)
+                continue
             try:
                 self.last_backup=await asyncio.to_thread(backup_database,self.memory.path)
+                self.monitor.backup = "verified"
                 await asyncio.to_thread(self.memory.optimize)
                 log.info("Daily maintenance: available_mib=%s chat_errors=%s",available_mib(),self.chat_errors)
             except Exception:
+                self.monitor.backup = "failed"
                 log.warning("Memory backup failed; database unchanged")
             await asyncio.sleep(86400)
 
@@ -244,10 +258,16 @@ class DodgyDaveBot(commands.Bot):
         # Ollama may start a little later than Discord after a NAS reboot.
         for attempt in range(3):
             try:
-                await self.ai.preload(self.session)
+                if INFERENCE_SETTINGS.indefinite:
+                    await self.ai.restore_if_idle(self.session, min_available=5500 if "q8_0" in OLLAMA_MODEL.lower() else 2048, headroom=host_available_mib())
+                    self.monitor.residency = self.ai.residency
+                else:
+                    await self.ai.preload(self.session)
+                    self.monitor.residency = "loaded"
                 log.info("Ollama model preloaded: %s", OLLAMA_MODEL)
                 break
             except Exception:
+                self.monitor.residency = "unreachable"
                 log.warning("Ollama startup preload failed (attempt %s/3)", attempt + 1)
                 if attempt < 2:
                     await asyncio.sleep(15)
@@ -258,9 +278,13 @@ class DodgyDaveBot(commands.Bot):
         while not self.is_closed():
             await asyncio.sleep(120)
             try:
-                if await self.ai.restore_if_idle(self.session):
+                if self.pending_chat or self.media.lock.locked():
+                    continue
+                if await self.ai.restore_if_idle(self.session, min_available=5500 if "q8_0" in OLLAMA_MODEL.lower() else 2048, headroom=host_available_mib()):
                     log.info("Ollama model restored after unload: %s", OLLAMA_MODEL)
+                self.monitor.residency = self.ai.residency
             except Exception:
+                self.monitor.residency = "unreachable"
                 log.warning("Ollama residency check failed; retrying in 120 seconds")
 
     async def reminder_loop(self):
@@ -292,6 +316,10 @@ class DodgyDaveBot(commands.Bot):
                 await asyncio.to_thread(self.memory.finish_reminder, reminder_id, success)
 
     async def close(self):
+        if self.monitor_task:
+            self.monitor_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self.monitor_task
         if self.morning_task:
             self.morning_task.cancel()
             with suppress(asyncio.CancelledError):
@@ -345,6 +373,8 @@ class DodgyDaveBot(commands.Bot):
 
     def clear_session_context(self, key):
         """Forget ephemeral game/reply/source context as well as the SQLite rows."""
+        self.monitor.clear(key)
+        self.cloud.clear_scope(key)
         self.games.clear(key)
         self.group_quiz.clear(key)
         self.research_presentation.clear(key)
@@ -445,7 +475,9 @@ class DodgyDaveBot(commands.Bot):
                     "NVIDIA may log inputs. Don't include personal or confidential information.",
                     allowed_mentions=discord.AllowedMentions.none())
                 self.cloud_notified_channels.add(message.channel.id)
-            return await self.cloud.answer(self.session, content)
+            scope = (message.channel.id, message.author.id)
+            cache_scope = scope if await asyncio.to_thread(self.memory.profile_enabled, scope) else None
+            return await self.cloud.answer(self.session, content, scope=cache_scope)
         except discord.HTTPException:
             return None  # No delivered notice means no external request.
 
@@ -567,6 +599,10 @@ class DodgyDaveBot(commands.Bot):
                 except discord.HTTPException:
                     log.warning("Memory notice not delivered; auto-enrollment skipped")
             preview = None
+            turn_started = time.monotonic()
+            route = "local utility"
+            answered_model = "deterministic tools / memory"
+            record_route = True
             delivery_limit = MESSAGE_CHARS
             blocked_phrases = await asyncio.to_thread(self.memory.speech_choices, user_key)
             filter_style = False
@@ -602,10 +638,51 @@ class DodgyDaveBot(commands.Bot):
                 except discord.HTTPException:
                     log.info("Discord preview unavailable; final reply will still be attempted")
 
+            @asynccontextmanager
+            async def long_progress():
+                nonlocal preview
+                async def notify():
+                    nonlocal preview
+                    await asyncio.sleep(25)
+                    if preview is None:
+                        try:
+                            preview = await message.reply("Still working on that — I'll update this message when I'm finished.",
+                                mention_author=False, allowed_mentions=discord.AllowedMentions.none())
+                        except discord.HTTPException:
+                            pass
+                task = asyncio.create_task(notify())
+                try:
+                    yield
+                finally:
+                    task.cancel()
+                    with suppress(asyncio.CancelledError):
+                        await task
+
             try:
                 refusal = missile_refusal(original_content, getattr(message.author, "name", ""))
                 store_exchange = refusal is None
                 reply = refusal or (None if style_choice else boundary_reply)
+                if reply is None and route_question(content):
+                    reply = self.monitor.last_answer(user_key)
+                    store_exchange = False
+                    record_route = False
+                if reply is None and re.fullmatch(r"(?:dave[,!: ]+)?(?:what were we working on|show (?:my )?unfinished projects|list (?:my )?projects)[.!?]*", content, re.I):
+                    rows = await asyncio.to_thread(self.memory.episodes, user_key)
+                    projects = [f"{topic[8:]}: {detail}" for topic, detail, _ in rows if topic.startswith("project:")]
+                    reply = ("Your saved ongoing projects:\n" + "\n".join(projects[:8])) if projects else "No open projects saved. Use /project to save an unfinished topic."
+                    store_exchange = False
+                if reply is None and (project := project_request(content)):
+                    action, title, detail = project
+                    store_exchange = False
+                    try:
+                        if action == "save":
+                            saved = await asyncio.to_thread(self.memory.save_episode, user_key, "project:" + title, detail)
+                            reply = "Saved that as an unfinished project." if saved else "Enable your memory profile first."
+                        else:
+                            deleted = await asyncio.to_thread(self.memory.forget_episode, user_key, "project:" + title)
+                            reply = "Project completed and removed." if deleted else "No matching project is saved."
+                    except ValueError as exc:
+                        reply = str(exc)
                 if reply is None and phrase_choice:
                     phrase, blocked = phrase_choice
                     saved = await asyncio.to_thread(self.memory.set_speech_choice, user_key, phrase, blocked)
@@ -689,6 +766,7 @@ class DodgyDaveBot(commands.Bot):
                     else:
                         async with message.channel.typing():
                             result=await research_answer(research_query)
+                        route, answered_model = "research", "local Ollama + evidence"
                         reply=self.research_presentation.present(user_key,result,include_sources=True)
                         delivery_limit=1900
                 friendship=friendship_statement(content) if reply is None else None
@@ -772,12 +850,17 @@ class DodgyDaveBot(commands.Bot):
                     profile = await asyncio.to_thread(self.memory.facts, user_key) if enabled else {}
                     fact = extract_fact(content) if safe_memory(content) or not self.memory.automatic else None
                     request = memory_request(content)
+                    withdrawn = withdrawn_preference(content, profile) if enabled else None
+                    if withdrawn and not serious_context(content, prior_user):
+                        if await asyncio.to_thread(self.memory.forget_fact, user_key, withdrawn):
+                            reply = f"Got it — I've removed the outdated {withdrawn.replace('_', ' ')} from your saved preferences."
+                            store_exchange = False
                     corrected_fact = corrected_preference(content, prior_user[-1], profile) if enabled and prior_user else None
-                    if corrected_fact and (not self.memory.automatic or safe_memory(corrected_fact[1])) and not serious_context(content, prior_user):
+                    if reply is None and corrected_fact and (not self.memory.automatic or safe_memory(corrected_fact[1])) and not serious_context(content, prior_user):
                         saved = await asyncio.to_thread(self.memory.remember, user_key, *corrected_fact)
                         if saved:
                             reply = f"Got it — I've corrected your saved {corrected_fact[0].replace('_', ' ')}."
-                    if request:
+                    if reply is None and request:
                         action, field = request
                         label = field.replace("_", " ")
                         if action == "delete":
@@ -847,6 +930,14 @@ class DodgyDaveBot(commands.Bot):
                         preview_info = social_preview(content, getattr(message, "embeds", []) or [])
                         if preview_info:
                             platform, metadata = preview_info
+                            if not metadata and isinstance(message, discord.Message):
+                                try:
+                                    await asyncio.sleep(.6)
+                                    refreshed = await asyncio.wait_for(message.channel.fetch_message(message.id), 3)
+                                    _, metadata = social_preview(content, refreshed.embeds) or (platform, None)
+                                except (discord.HTTPException, TimeoutError):
+                                    pass
+                            route, answered_model = "social preview", OLLAMA_MODEL if metadata else "preview unavailable"
                             if metadata:
                                 async with message.channel.typing():
                                     try:
@@ -864,11 +955,12 @@ class DodgyDaveBot(commands.Bot):
                         and not getattr(message, "attachments", [])
                         and not any(getattr(m, "id", None) != getattr(self.user, "id", None) for m in getattr(message, "mentions", []) or [])
                         and not isinstance(message.channel, discord.DMChannel) and prefer_cloud(content, policy.intent))
-                    if cloud_preferred and self.cloud.enabled:
-                        async with message.channel.typing():
+                    if cloud_preferred and self.cloud.enabled and content == original_content:
+                        async with message.channel.typing(), long_progress():
                             cloud_reply = await self.cloud_answer_for_message(message, content)
                         if cloud_reply:
                             reply = cloud_reply + "\n*(Cloud-assisted; not independently source-verified.)*"
+                            route, answered_model = "free cloud", self.cloud.provider.model
                             log.info("Chat route=free_cloud")
                     if reply is not None:
                         log.info("Chat route=%s", "instant_banter" if local_banter else "resolved")
@@ -884,6 +976,7 @@ class DodgyDaveBot(commands.Bot):
                             reply = self.research_presentation.present(user_key,result,include_sources=wants_source_links(content))
                             if cached:
                                 reply = "From my recent research (within the last hour): " + reply
+                        route, answered_model = "research", "local Ollama + evidence"
                         delivery_limit = 1900  # keep validated source URLs intact
                     else:
                         if enabled and fact and not serious_context(content, prior_user):
@@ -947,6 +1040,8 @@ class DodgyDaveBot(commands.Bot):
                             style += " The user explicitly asked you to reconsider this question. Re-evaluate it independently; correct any actual errors, explain the answer directly and acknowledge uncertainty. Do not merely apologise, pretend to verify sources, or repeat an unsupported claim."
                         if correction(content):
                             style += " Acknowledge the correction and reconsider; do not defend an old answer or treat it as evidence."
+                        if factual:
+                            style += " Check arithmetic and assumptions; identify contradictions with earlier answers. Distinguish facts from opinions and estimates. Ask a focused clarification if necessary information is missing; never invent inputs."
                         if gap is not None and gap > 86400 and not factual:
                             style += " If greeting naturally, acknowledge the time gap without claiming shared experiences."
                         if factual:
@@ -1025,7 +1120,12 @@ class DodgyDaveBot(commands.Bot):
                             await self.deliver(message,user_key,"That message and context won't fit my current model window. Could you split the question into smaller parts?")
                             self.chat_replies+=1
                             return
-                        async with message.channel.typing():
+                        route, answered_model = "local inference", OLLAMA_MODEL
+                        if cloud_preferred and self.cloud.enabled:
+                            route = "local fallback"
+                        if (headroom := host_available_mib()) is not None and headroom < 256:
+                            raise InferenceError("memory")
+                        async with message.channel.typing(), long_progress():
                             temperature = route_temperature(OLLAMA_MODEL, policy.temperature,
                                                             decision.mode, tone_intent)
                             requested = bool(retry_previous_answer) or deep_requested(content,policy.intent) or check_requested(content,policy.intent,automatic=True)
@@ -1057,7 +1157,17 @@ class DodgyDaveBot(commands.Bot):
                 if repeat_fillers and chat_policy(content).intent=="chat" and not retry_previous_answer:
                     reply=suppress_fillers(reply,repeat_fillers)
                 reply = discord_math(reply)
+                if code_check(reply):
+                    reply += "\n*(At least one Python code block did not pass a syntax-only check. It has not been executed.)*"
+                if route in {"local inference", "local fallback", "free cloud"}:
+                    discrepancies = arithmetic_discrepancies(reply)
+                    if discrepancies:
+                        reply += "\n**Independent arithmetic check found a discrepancy:**\n" + "\n".join(discrepancies)
+                if route == "local fallback":
+                    reply += "\n*(Free cloud unavailable for this request; answered locally.)*"
                 await self.deliver(message, user_key, reply, preview, delivery_limit)
+                if record_route:
+                    self.monitor.record(user_key, route, answered_model, time.monotonic() - turn_started)
                 self.chat_replies += 1
 
             except InferenceError as exc:
@@ -1075,6 +1185,9 @@ class DodgyDaveBot(commands.Bot):
                 if preview is None:
                     await message.reply("I've temporarily misplaced my brain. Give me a moment and try again.",
                                         mention_author=False, allowed_mentions=discord.AllowedMentions.none())
+                else:
+                    with suppress(discord.HTTPException):
+                        await preview.edit(content="That request failed. Give me a moment and try again.", allowed_mentions=discord.AllowedMentions.none())
             else:
                 # Only save a complete exchange after delivery succeeds.
                 try:
@@ -1645,7 +1758,7 @@ async def dave_help(interaction: discord.Interaction):
         "**Memory**: /memory, /memories, /remember, /learn, /recall, /memory_search, /memory_help. "
         "Use /profile false to stop new memory, or /forget to delete it in this channel.\n"
         "**Companion**: /mode, /remind, /reminders, /cancel_reminder, /episodes, /quiz_scores.\n"
-        "**Media**: /describe_image and /describe_video. **Diagnostics**: /health, /botstatus and /cloudtest (server managers). Replies are not guaranteed correct; ask me to check the assumptions.",
+        "**Media**: /describe_image, /describe_video, /read_document, /summarise_page, /transcribe_audio. **Projects**: /project (or say save project name: next step). **Diagnostics**: /health, /botstatus, /lastanswer and /cloudtest (server managers). Replies are not guaranteed correct; ask me to check the assumptions.",
         ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
@@ -1654,6 +1767,8 @@ async def health_command(interaction: discord.Interaction):
     ai = bot.ai
     uptime = int(time.monotonic() - bot.started_at)
     rss_mib = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+    quota = await asyncio.to_thread(bot.cloud.quota_remaining)
+    monitor = bot.monitor.snapshot()
     text = (f"Dave {DAVE_VERSION} | uptime {uptime//3600}h {(uptime%3600)//60}m\n"
             f"Bot peak resident RAM {rss_mib:.1f} MiB (excludes Ollama) | available headroom {available_mib()} MiB | "
             f"Chat replies {bot.chat_replies}, errors {bot.chat_errors} | verified local answers {bot.local_reasoning_count} | chat queue rejections {bot.queue_rejections}\n"
@@ -1663,9 +1778,46 @@ async def health_command(interaction: discord.Interaction):
             f"Deep reviews {bot.checks}, deferred {bot.deep_deferred}, incomplete {bot.check_failures} | Media completed {bot.media.completed}, failed {bot.media.failed}\n"
             f"Voice {media_enabled('DAVE_VOICE')} | TTS {media_enabled('DAVE_TTS')} | Local vision {bool(os.getenv('DAVE_VISION_MODEL', '').strip())} | Cloud vision {bot.cloud.enabled} | Media busy {bot.media.lock.locked()}\n"
             f"Free cloud {bot.cloud.enabled} | cloud completions {bot.cloud.completed}, fallbacks {bot.cloud.fallbacks} | {bot.cloud.status()} | "
+            f"Free quota remaining {quota if quota is not None else 'unknown'} | cloud cache hits {bot.cloud.cache_hits} | "
+            f"Model residency {monitor['model_residency']} | min headroom {monitor['minimum_headroom_mib']} MiB | avg reply {monitor['average_answer_latency_seconds']:.1f}s | backups {monitor['backup_integrity']} | "
             f"Research lookups {bot.research.lookups}, cached {bot.research.cache_hits} | "
             f"Reminder worker {'running' if bot.reminder_task and not bot.reminder_task.done() else 'stopped'}")
     await interaction.response.send_message(text, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.tree.command(name="lastanswer", description="Show the model or local tool used for your previous chat answer.")
+async def last_answer_command(interaction: discord.Interaction):
+    key = (interaction.channel_id, interaction.user.id)
+    await interaction.response.send_message(bot.monitor.last_answer(key), ephemeral=True,
+                                            allowed_mentions=discord.AllowedMentions.none())
+
+
+@bot.tree.command(name="project", description="Save, list, or finish your own ongoing projects.")
+@app_commands.choices(action=[app_commands.Choice(name="Save or update", value="save"),
+                             app_commands.Choice(name="List", value="list"),
+                             app_commands.Choice(name="Finish or remove", value="finish")])
+async def project_command(interaction: discord.Interaction, action: app_commands.Choice[str], title: str = "", next_step: str = ""):
+    key = (interaction.channel_id, interaction.user.id)
+    await interaction.response.defer(ephemeral=True, thinking=True)
+    try:
+        title = title.strip()
+        if action.value == "save":
+            if not 1 <= len(title) <= 55 or not 1 <= len(next_step.strip()) <= 100:
+                raise ValueError("Provide a title (55 characters max) and a clear next step (100 max).")
+            saved = await asyncio.to_thread(bot.memory.save_episode, key, "project:" + title, next_step)
+            reply = "Project saved. I'll remember the next step." if saved else "Enable your memory profile before saving projects."
+        elif action.value == "finish":
+            if not 1 <= len(title) <= 55:
+                raise ValueError("Provide the project title to finish.")
+            removed = await asyncio.to_thread(bot.memory.forget_episode, key, "project:" + title)
+            reply = "Project marked complete and removed." if removed else "No matching saved project."
+        else:
+            rows = await asyncio.to_thread(bot.memory.episodes, key)
+            projects = [f"**{topic[8:]}** — {detail}" for topic, detail, _ in rows if topic.startswith("project:")]
+            reply = "\n".join(projects)[:1800] or "No ongoing projects saved."
+    except ValueError as exc:
+        reply = str(exc)
+    await interaction.followup.send(reply, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
 
 
 @bot.tree.command(name="cloudtest", description="Admin-only test of the free cloud provider and remaining quota.")

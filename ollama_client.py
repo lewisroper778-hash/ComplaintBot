@@ -224,6 +224,7 @@ class OllamaClient:
         self.last_output_tokens = 0
         self.last_latency = 0.0
         self.queue_rejections = 0
+        self.residency = "not_checked"
 
     def record_metrics(self, body, elapsed):
         self.last_prompt_tokens = metric(body,"prompt_eval_count")
@@ -259,7 +260,7 @@ class OllamaClient:
                 if response.status >= 400 or not isinstance(body, dict) or body.get("error") or not body.get("done"):
                     raise InferenceError("server", response.status)
 
-    async def restore_if_idle(self, session):
+    async def restore_if_idle(self, session, *, min_available=None, headroom=None):
         """Restore an indefinite runner after Ollama restarts, without evicting
         another loaded model or queuing behind an active Dave request."""
         if not self.settings.indefinite or self._admitted or self._slots.locked():
@@ -270,9 +271,18 @@ class OllamaClient:
                     body = await response.json(content_type=None)
                     if response.status >= 400 or not isinstance(body, dict) or body.get("error") or not isinstance(body.get("models"), list):
                         raise InferenceError("server", response.status)
-                    if body["models"] or self._admitted:
+                    if body["models"]:
+                        current = any(isinstance(m, dict) and (m.get("name") == self.model or m.get("model") == self.model) for m in body["models"])
+                        self.residency = "loaded" if current else "other_model_loaded"
+                        return False
+                    if self._admitted:
+                        return False
+                    self.residency = "unloaded"
+                    if min_available is not None and (headroom is None or headroom < min_available):
+                        self.residency = "unloaded_low_memory"
                         return False
             await self._preload_unlocked(session)
+            self.residency = "loaded"
             return True
 
     async def describe_image(self, session, model, encoded, question):

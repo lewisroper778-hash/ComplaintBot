@@ -125,6 +125,6 @@ class RoutingIntegration(unittest.IsolatedAsyncioTestCase):
                 await b.on_message(msg())
                 self.assertIn("Cloud-assisted", b.deliver.call_args.args[2])
                 await b.on_message(msg())
-                self.assertEqual(b.deliver.call_args.args[2], "Local answer")
+                self.assertIn("Local answer", b.deliver.call_args.args[2])
                 local.assert_awaited_once()
                 research.assert_not_awaited()

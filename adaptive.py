@@ -37,15 +37,20 @@ def similarity(query,text):
     q,t=terms(query),terms(text)
     return len(q&t)/(max(1,len(q))**.5 * max(1,len(t))**.5)
 
-def available_mib():
-    """Use host MemAvailable plus cgroup-v2 headroom if limited; None if unknown."""
-    values=[]
+def host_available_mib():
     try:
         for line in Path("/proc/meminfo").read_text().splitlines():
             if line.startswith("MemAvailable:"):
-                values.append(int(line.split()[1])//1024);break
-    except (OSError,ValueError,IndexError):
+                return int(line.split()[1])//1024
+    except (OSError, ValueError, IndexError):
         pass
+    return None
+
+
+def available_mib():
+    """Use host MemAvailable plus cgroup-v2 headroom if limited; None if unknown."""
+    host = host_available_mib()
+    values = [host] if host is not None else []
     try:
         limit=Path("/sys/fs/cgroup/memory.max").read_text().strip()
         used=int(Path("/sys/fs/cgroup/memory.current").read_text())

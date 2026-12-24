@@ -15,6 +15,8 @@ DAVE_VERSION = "5.4.0"
 
 def backup_database(path, retain=3):
     path=Path(path)
+    if not path.is_file():
+        raise RuntimeError("Memory database is missing; no empty backup created")
     directory=path.parent/"backups"
     directory.mkdir(mode=0o700,exist_ok=True)
     target=directory/f"dave-{time.time_ns()}.sqlite"
@@ -54,7 +56,7 @@ class AdminDashboard:
 
     def snapshot(self):
         b=self.bot; ai=b.ai
-        return {"version":DAVE_VERSION,"uptime_seconds":int(time.monotonic()-b.started_at),
+        snapshot = {"version":DAVE_VERSION,"uptime_seconds":int(time.monotonic()-b.started_at),
                 "available_memory_mib":available_mib(),"host_load_1m":round(os.getloadavg()[0],2) if hasattr(os,"getloadavg") else None,"chat_replies":b.chat_replies,
                 "chat_errors":b.chat_errors,"deep_reviews":b.checks,
                 "verified_local_answers":getattr(b,"local_reasoning_count",0),
@@ -72,6 +74,13 @@ class AdminDashboard:
                 "tts_enabled":os.getenv("DAVE_TTS","false")=="true",
                 "vision_enabled":bool(os.getenv("DAVE_VISION_MODEL")),
                 "minecraft_configured":bool(os.getenv("DAVE_MINECRAFT_HOST"))}
+        monitor = getattr(b, "monitor", None)
+        cloud = getattr(b, "cloud", None)
+        if monitor is not None:
+            snapshot.update(monitor.snapshot())
+        if cloud is not None:
+            snapshot["cloud"] = cloud.diagnostics()
+        return snapshot
 
     async def handle(self,request):
         if not self.authorised(request):
@@ -79,6 +88,9 @@ class AdminDashboard:
         headers={"Cache-Control":"no-store","X-Content-Type-Options":"nosniff",
                  "Content-Security-Policy":"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'"}
         data=self.snapshot()
+        cloud = getattr(self.bot, "cloud", None)
+        if cloud is not None:
+            data["cloud_quota_remaining"] = await asyncio.to_thread(cloud.quota_remaining)
         if request.path=="/health":
             return web.json_response(data,headers=headers)
         import html

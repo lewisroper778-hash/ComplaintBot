@@ -207,6 +207,20 @@ def corrected_preference(text, previous, profile):
     return candidate if candidate and candidate[0] == old[0] else None
 
 
+
+def withdrawn_preference(text, profile):
+    """Remove only an explicitly withdrawn value matching the speaker's saved field."""
+    value = _plain(text).replace("’", "'").rstrip(" .!?")
+    if context_mode(value) != "ordinary":
+        return None
+    for field, label in _PROFILE_LABELS.items():
+        if not profile.get(field):
+            continue
+        match = re.fullmatch(r"my " + label + r" (?:is no longer|isn't|is not|was never) (.+?)(?: anymore)?", value, re.I)
+        if match and match[1].casefold().strip() == profile[field].casefold().strip():
+            return field
+    return None
+
 def relevant_profile(profile, query, *, casual=False):
     """Supply only directly related preferences, not a whole personal dossier."""
     # Do not inject the speaker's personal facts into Dave-only preference questions.
