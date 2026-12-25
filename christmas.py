@@ -1,6 +1,7 @@
 """A deterministic, once-a-year UK Christmas greeting."""
 from datetime import datetime
 from zoneinfo import ZoneInfo
+from brain import CANON
 
 UK=ZoneInfo("Europe/London")
 CHRISTMAS_MESSAGE=(
@@ -8,8 +9,8 @@ CHRISTMAS_MESSAGE=(
     "Hope Santa's been good to you, your turkey isn't drier than my jokes, "
     "and nobody's set fire to the sprouts. Have a cracking day with the people you love!\n\n"
     "Lots of love,\n"
-    "**Dodgy Dave, Harry, and these little fucking munters: "
-    "Chardonnay, Kevin McNugget and Barry Biscuit.** 🎅"
+    f"**Dodgy Dave, {CANON.husband}, and these little fucking munters: "
+    f"{CANON.child_names}.** 🎅"
 )
 
 def christmas_day(now=None):

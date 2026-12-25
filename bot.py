@@ -21,7 +21,7 @@ from media_commands import register as register_media
 from social_links import social_preview
 from entertainment import ConversationGames, GroupQuiz
 from mentions import ExplicitMentions, parse_request
-from brain import DaveIdentity, local_reasoning, reasoning_instruction, referential_followup, joke_request, quick_joke
+from brain import DaveIdentity, character_lore_topic, local_reasoning, reasoning_instruction, referential_followup, joke_request, quick_joke
 from instant_banter import instant_intent, instant_reply, aircraft_preference_reply, top_bottom_reply
 from companion import utility, local_now, companion_instruction, natural_reminder, natural_episode
 from calculator import CalculationError, calculate_request, chat_calculation
@@ -857,6 +857,17 @@ class DodgyDaveBot(commands.Bot):
                     store_exchange=False
                     saved=await asyncio.to_thread(self.memory.rate_last,user_key,feedback) if not message.reference else False
                     reply="Glad that helped. I'll use that feedback on similar questions." if saved else "Glad that helped."
+                # Authoritative fictional self-knowledge must bypass research, cloud,
+                # generic banter and small-model inference. Personal memories only
+                # influence tone, never the character's family or story facts.
+                if reply is None and not getattr(message, "attachments", None):
+                    lore_topic = character_lore_topic(content)
+                    if lore_topic:
+                        lore_profile = await asyncio.to_thread(self.memory.facts, user_key)
+                        lore_history = await asyncio.to_thread(self.memory.recent, user_key, 4)
+                        reply = IDENTITY.lore_reply(lore_topic, content, lore_profile, PERSONALITY,
+                            [m["content"] for m in lore_history if m["role"] == "user"],
+                            [m["content"] for m in lore_history if m["role"] == "assistant"])
                 if reply is None and research_requested:
                     store_exchange=False
                     if not research_query:

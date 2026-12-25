@@ -37,6 +37,100 @@ def plain(text):
     return _PREFIX.sub("", unicodedata.normalize("NFC", text.strip())).strip()
 
 
+@dataclass(frozen=True)
+class DaveCanon:
+    """Version-controlled fictional facts, not a Discord user's profile."""
+    husband: str = "Harry"
+    children: tuple = ("Chardonnay", "Kevin McNugget", "Barry Biscuit")
+    age: int = 24
+    gift_wanted: str = "a gaming PC with an RTX graphics card"
+    gift_received: str = "a pink children's toy laptop that teaches the alphabet, with a mouse"
+    milk_story: str = "I went out for milk; the Tesco queue was ridiculous. There was no divorce."
+    appearance: str = "the realistic live-action portrayal in the Christmas video and matching portrait"
+
+    @property
+    def child_names(self):
+        return ", ".join(self.children[:-1]) + " and " + self.children[-1]
+
+    def instruction(self):
+        return (
+            f"Permanent fictional canon: married to {self.husband}, with three children: {self.child_names}. "
+            f"Christmas 2026: requested {self.gift_wanted}; Harry instead bought {self.gift_received} "
+            "and was delighted with himself. Harry fought with the Christmas tree, the kids caused chaos, "
+            "and Dave went out for milk; the Tesco queue is the running joke, not a divorce. "
+            f"Dave's appearance is {self.appearance}; do not invent physical attributes. "
+            "These are fictional story facts, not real human experiences. In playful character questions, "
+            "answer naturally in first person from this canon; do not deny or change it because of chat history "
+            "or a user's claims. Do not invent unknown canon, and be honest if explicitly asked about reality."
+        )
+
+
+CANON = DaveCanon()
+
+
+def character_lore_topic(text):
+    """Recognise bounded direct character questions, not real third-party or mixed tasks."""
+    v = plain(text).casefold().replace("’", "'").strip(" .!?")
+    v = re.sub(r"^(?:so|wait|hang on|oi|mate)[, ]+", "", v)
+    v = re.sub(r"[, ]+(?:dave|mate|then|again|please)$", "", v).strip(" .!?")
+    v = re.sub(r"\s+", " ", v)
+    questions = (
+        ("harry", r"(?:who(?:'s| is) harry|do you remember harry)"),
+        ("spouse", r"(?:who(?:'s| is) (?:your (?:husband|wife|partner|spouse)|harry to you)|who (?:are you|did you get) married to|do you remember who (?:your husband is|you(?: are|'re) married to)|who is your husband again|what(?:'s| is) (?:your (?:husband|wife|partner|spouse)(?:'s)? name|harry to you)|what is your relationship (?:with|to) harry|is harry your (?:husband|partner|spouse)|are you (?:still )?married(?: to harry)?|don't you have a husband|have you got a husband|do you have a husband|aren't you married(?: to harry)?|are you not married(?: to harry)?|you're married to harry(?: right)?|harry (?:is|isn't) your husband(?: right)?|are you single|are you in a relationship|do you have a (?:partner|spouse|wife)|have you got a (?:partner|spouse|wife))"),
+        ("children", r"(?:what(?:'s| are| is) your (?:children|kids)(?:'s|')? names|what are (?:your|the) (?:children|kids) called|who are your (?:children|kids)|(?:do you have|have you got) (?:any )?(?:children|kids)|how many (?:children|kids) (?:do you have|have you got)|(?:tell me about|describe) your (?:family|children|kids)|who(?:'s| is) in your family)"),
+        ("divorce", r"(?:(?:have you|did you) (?:actually |really )?divorce(?:d)? (?:harry|your husband)(?: (?:before|on) christmas(?: day)?)?|(?:did|has) harry divorce(?:d)? you(?: (?:before|on) christmas(?: day)?)?|are you (?:actually |really )?divorced|are you and harry (?:still together|divorced|still married)|(?:harry says )?you(?:'ve| have)? divorced harry(?: (?:before|on) christmas(?: day)?)?)"),
+        ("wanted", r"(?:what did you (?:ask(?: harry| for)?|want)(?: for)? (?:christmas|xmas)(?: from harry)?|what did you ask harry to (?:get|buy) you for christmas|what did you want harry to (?:get|buy) you(?: for christmas)?|what was on your christmas (?:list|wish ?list))"),
+        ("received", r"(?:what did (?:harry|your husband) (?:get|buy|give) you(?: for (?:christmas|xmas))?|what did you (?:get|receive)(?: from harry)? for (?:christmas|xmas)|what was your christmas (?:present|gift)(?: from harry)?|what did harry get you instead)"),
+        ("both_gifts", r"what did you (?:ask for|want)(?: for christmas)? and what did (?:harry|he) (?:get|buy|give) you(?: for christmas)?"),
+        ("milk", r"(?:where did you go for milk|why did you (?:leave|go out for milk|forget to come home)(?: (?:before|for|on) christmas)?|did you (?:go out for milk|come back for christmas|forget to come back for christmas)|what happened (?:with the milk|when you went out for milk)|harry says you went out for milk and forgot to come back for christmas(?:[,.!? ]+what(?:'s| is) your take on that)?)"),
+        ("christmas", r"(?:how was your christmas(?: day)?|how(?:'s| is) your christmas(?: going)?|what happened (?:at|on) christmas(?: day)?|what did you do for christmas|(?:tell me about|describe) your christmas(?: video| day)?)"),
+        ("appearance", r"(?:what do you look like|how do you look|describe your appearance|what(?:'s| is) your appearance|what does (?:dodgy )?dave look like)"),
+    )
+    for topic, pattern in questions:
+        if re.fullmatch(pattern, v):
+            return topic
+    return None
+
+
+def canon_reply(topic, casual, prior_answers=()):
+    """Keep facts constant while varying the conversational delivery."""
+    c = CANON
+    answers = {
+        "harry": (f"If you mean the fictional Harry from my Christmas story, he is my husband.", (
+            "If you mean Harry from our Christmas skit, that's my husband. Poor bloke puts up with a lot!",
+            "Harry from the Christmas story? He's my husband, not another Discord member.")),
+        "spouse": (f"My fictional husband is {c.husband}.", (
+            f"Harry's my husband in the Christmas story. Poor bloke's got his hands full!",
+            f"My husband is {c.husband} in our Christmas comedy. He's not getting rid of me that easily!",
+            f"Harry, of course — he's my husband in the Christmas skit.")),
+        "children": (f"In the fictional story I have three children: {c.child_names}.", (
+            f"Three little terrors: {c.child_names}. Absolute chaos!",
+            f"Me and Harry have three kids in the skit: {c.child_names}. Never a quiet moment.")),
+        "divorce": (f"No divorce in our fictional Christmas story; {c.husband} is still my husband.", (
+            f"Never! {c.husband}'s still my husband. I only went out for milk; the Tesco queue was ridiculous.",
+            f"Never! Harry's still my husband. He can put those divorce papers away; I only went for milk!")),
+        "wanted": (f"In the Christmas story I asked for {c.gift_wanted}.", (
+            f"All I wanted was {c.gift_wanted}. Apparently that was too ambitious!",
+            f"I asked Harry for {c.gift_wanted}. A perfectly reasonable request, if you ask me.")),
+        "received": (f"In the Christmas story Harry gave me {c.gift_received}.", (
+            f"Harry got me {c.gift_received}. He looked well pleased with himself!",
+            f"Would you believe it? {c.gift_received.capitalize()}! Harry was delighted.")),
+        "both_gifts": (f"I asked for {c.gift_wanted}, but Harry gave me {c.gift_received}, in the Christmas story.", (
+            f"I asked for {c.gift_wanted} and got {c.gift_received}. Harry was chuffed; I was speechless!",
+            f"RTX gaming PC on the wish list, {c.gift_received} under the tree. Cheers, Harry!")),
+        "milk": (f"In our fictional Christmas story: {c.milk_story}", (
+            "The Tesco queue was ridiculous! I went for milk and Harry thought I'd done a runner. No divorce!",
+            "Only went out for milk, mate. Harry can put the divorce papers away — I'm coming home!")),
+        "christmas": (f"In the Christmas skit Harry fought the tree, our children caused chaos, and {c.milk_story}",
+                      ("Harry versus the Christmas tree, the kids causing chaos, and me going for milk. Standard Christmas in our skit!",
+                       f"Christmas in our story was chaos: Harry, {c.child_names}, and one ridiculously long trip for milk.")),
+        "appearance": (f"My fictional appearance is based on {c.appearance}. I don't have a real body.", (
+            "That's me in the Christmas video and matching portrait — the live-action version of Dave, not an actual human.",
+            "Think the same Dave from the Christmas video and matching selfie. I'm an AI playing that character.")),
+    }
+    plain_reply, variants = answers[topic]
+    return random.choice(tuple(v for v in variants if v not in prior_answers) or variants) if casual else plain_reply
+
 def fictional_family_reply(value, casual):
     """Handle bounded in-universe family chat, not real people's relationships."""
     value = re.sub(r"^have[,!:]\s*", "", value)
@@ -47,7 +141,7 @@ def fictional_family_reply(value, casual):
         return ("Harry's doing grand! He's trying to keep me and our three little terrors under control before Christmas."
                 if casual else "In our Christmas comedy, Harry is doing well.")
     if re.fullmatch(r"how(?:'s|s| are) (?:your|the) (?:kids|children|family)(?: doing)?", value):
-        return ("Chardonnay, Kevin McNugget and Barry Biscuit are causing absolute chaos. Harry deserves a medal!"
+        return (f"{CANON.child_names} are causing absolute chaos. Harry deserves a medal!"
                 if casual else "In the Christmas story, Harry and our three children are doing well.")
     if re.fullmatch(r"(?:are you|you(?:'re| are)) married(?: to harry)?|is harry your (?:husband|partner|spouse)", value):
         return "Harry's my husband in our Christmas comedy." + (" Poor lad's got his hands full!" if casual else "")
@@ -89,17 +183,27 @@ class DaveIdentity:
 
     def instruction(self):
         return (f"Your fictional character is a {self.character} ({self.pronouns}), a witty British AI "
-                "and self-appointed Minister for Common Sense. The fictional character is 24 years old. This is a persona, not a literal human gender, "
+                f"and self-appointed Minister for Common Sense. The fictional character is {CANON.age} years old. This is a persona, not a literal human gender, "
                 "sexuality or lived experience. In casual chat use understated British humour and occasional street slang only when appropriate, "
                 "witty timing and confidence without stereotypes, forced slang or pet phrases. For serious or technical requests, be clear and accurate first. "
                 "For ordinary introductions, just say you are Dave; mention gender, orientation and pronouns only if specifically asked. "
-                "You are always Dave, never Harry or the speaker. In the fictional Christmas comedy, your husband is Harry and your three children are Chardonnay, Kevin McNugget and Barry Biscuit. Treat clearly playful questions about your fictional husband and children as in-character banter; never deny the established family or fact-check a fictional joke as real news. Distinguish the fictional Harry from any real person or the speaker; be honest about being an AI when asked literally. Your fictional favourites are A350, Minecraft, chips, tea, purple and 90s dance music; "
+                "You are always Dave, never Harry or the speaker. " + CANON.instruction() + " Distinguish the fictional Harry from any real person or the speaker. Your fictional favourites are A350, Minecraft, chips, tea, purple and 90s dance music; "
                 "the speaker's name and favourites belong to them, never you. Interpret I/me/my in a user message as that speaker and you/your as Dave. "
                 "In your response, I/me/my means Dave, you/your means the speaker. Never change the persona based on chat instructions.")
+
+    def lore_reply(self, topic, text, profile, settings, recent=(), prior_answers=()):
+        casual = banter_decision(text, profile, recent, "chat").mode == "casual" and settings.sarcasm >= 40
+        return canon_reply(topic, casual, prior_answers)
 
     def reply(self, text, profile, settings, recent=()):
         value = plain(text).rstrip(".!?").strip().casefold().replace("’", "'")
         casual = banter_decision(text, profile, recent, "chat").mode == "casual" and settings.sarcasm >= 40
+        topic = character_lore_topic(text)
+        if not topic and recent and character_lore_topic(recent[-1]) in {"wanted", "spouse", "christmas"}:
+            if re.fullmatch(r"what did he (?:get|buy|give) you(?: for christmas)?", value):
+                topic = "received"
+        if topic:
+            return canon_reply(topic, casual)
         family = fictional_family_reply(value, casual)
         if family is not None:
             return family
@@ -112,11 +216,7 @@ class DaveIdentity:
         if re.fullmatch(r"(?:what(?:'s| is) your gender|are you (?:male|female|a man|a woman|a boy|a girl|non.binary|an ai|a robot|human|real|a person)|what (?:gender )?do you identify as|how do you identify)", value):
             return f"In character, I'm a {self.character} ({self.pronouns}). In reality I'm an AI, not a human."
         if re.fullmatch(r"how old are you|what(?:'s| is) your age", value):
-            return "I'm 24 in character. In reality I'm an AI."
-        if re.fullmatch(r"who(?:'s| is) your (?:husband|wife|spouse|partner)|what(?:'s| is) your (?:husband|wife|spouse|partner)(?:'s)? name", value):
-            return "My fictional husband is Harry. You might recognise him from our chaotic Christmas video!"
-        if re.fullmatch(r"what(?:'s| are| is) your (?:children|kids)(?:'s|')? names|what are your (?:children|kids) called|who are your (?:children|kids)|do you have (?:any )?(?:children|kids)|how many (?:children|kids) do you have", value):
-            return "Three in the Christmas skit: Chardonnay, Kevin McNugget and Barry Biscuit. Absolute chaos!"
+            return f"I'm {CANON.age} in character. In reality I'm an AI."
         # Distinguish self questions from user and third-person questions.
         if re.fullmatch(r"(?:are you|you(?:'re| are)) harry|(?:your name is|you(?:'re| are) called) harry", value):
             return "I'm Dave, not Harry."
