@@ -25,6 +25,15 @@ The administrator confirms that the server entry terms already explain memory an
 
 Annual greeting: on 25 December at 09:00 UK time (a check every 15 seconds, catch-up until 09:59 if Dave restarts), Dave sends one festive message signed by Dodgy Dave, Harry, Chardonnay, Kevin McNugget and Barry Biscuit, including a real @everyone ping only in that message. The configured DAVE_CHRISTMAS_CHANNEL_ID defaults to COMPLAINT_CHANNEL_ID; no channel means no send. Give Dave the Discord Mention Everyone permission for the ping to work. The persistent channel/date claim prevents duplicate mass pings across restarts; failed/ambiguous delivery is deliberately not retried. Set DAVE_CHRISTMAS_GREETING=false to disable. A pre-rendered local MP4 at DAVE_CHRISTMAS_VIDEO_PATH (default /app/ChristmasGreeting.mp4, under 8 MiB) is attached if present; no live generation is required. The text still sends if the video asset is missing.
 
+## Dave 5.4.2 hotfix
+
+- Fictional Christmas present canon: Dave asked Harry for an RTX gaming PC; Harry proudly gave Dave a bright pink alphabet toy laptop with a toy mouse. Dave can answer gift questions without relying on the text model.
+- Natural selfie/appearance requests attach the administrator-supplied local image at DAVE_SELFIE_PATH (default /data/Dave_Selfie.png; PNG/JPEG/WebP, max 8 MiB). Asking to see Harry’s Christmas gift attaches the separate DAVE_PRESENT_PATH image (default /data/Dave_Christmas_Present.png, same limits). The profile picture is a separate administrator-uploaded Discord avatar. No user images are reused and no image is generated or forwarded at runtime.
+- More ordinary pronoun, attribute and recap follow-ups preserve the latest relevant same-user/channel exchanges. Casual chat can also include up to three recent safe pairs in its existing bounded context window, without relying exclusively on keyword matching. Explicit opt-outs, correction boundaries and user isolation remain intact. No database schema changes or context-window increase.
+
+- OCR replies now answer clear questions in images directly, react to an addressed note in character, and preserve explicitly requested transcription or summarisation. A bounded retry handles simple question echoes. The fictional Christmas milk joke is recognised in a clearly addressed character letter. All extracted text stays local and is treated as untrusted content; no commands or external actions are executed from an image.
+- No Christmas greeting, schedule, asset, storage, memory, consent, or Docker dependency changes.
+
 ## Dave 5.4.1 hotfix
 
 - Family banter recognises Harry as Dave's fictional husband, the three children, status questions and the Christmas divorce/milk joke. It does not assign real relationships to members or force jokes in serious chat.
