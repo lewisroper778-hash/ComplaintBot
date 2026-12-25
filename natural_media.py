@@ -5,6 +5,7 @@ from collections import OrderedDict
 from types import SimpleNamespace
 
 from social_links import social_preview
+from artwork_match import identity_question
 
 IMAGE = {"jpg","jpeg","png","webp"}
 DOCUMENT = {"pdf","txt","md","csv","srt","vtt"}
@@ -107,6 +108,11 @@ async def run_natural(bot,message,text,key):
     elif attachments:
         bot.pending_media.clear(key)
         if len(attachments)>1:
+            match_art = bot.media_handlers.get("identify_artworks")
+            if match_art and len(attachments) <= 3 and all(str(getattr(a,"filename","")).rsplit(".",1)[-1].casefold() in IMAGE for a in attachments):
+                result=ChatResult(message)
+                await match_art(result.interaction, attachments, question)
+                return result.text(),private
             return "Please send one attachment at a time so I don't mix them up.",private
         attachment=attachments[0]
         ext=str(getattr(attachment,"filename","")).rsplit(".",1)[-1].casefold()
@@ -136,7 +142,7 @@ async def run_natural(bot,message,text,key):
             return None
         kind=None
     if kind=="image":
-        handler="describe_image";args=(attachment, task_for_image(question) if attested else question[:250] or "Describe this image.",attested)
+        handler="describe_image";args=(attachment, task_for_image(question) if attested and not identity_question(question) else question[:250] or "Describe this image.",attested)
     elif kind=="video":
         handler="describe_video";args=(attachment,attested)
     elif kind=="document":

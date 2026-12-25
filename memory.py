@@ -638,7 +638,7 @@ class ConversationMemory:
             for role, content in (("user", user), ("assistant", assistant))
         ]
 
-    def relevant(self, key, query, max_messages, candidate_limit=200):
+    def relevant(self, key, query, max_messages, candidate_limit=200, *, include_recent=False):
         """Rank bounded recent candidates by user-text overlap, then recency.
 
         Return complete pairs in chronological order; only follow-ups get an
@@ -685,6 +685,15 @@ class ConversationMemory:
             # The most recent exchange wins pronoun/revision resolution, even
             # if older messages share more words. Other matches are optional.
             chosen = rows[:limit]
+        elif include_recent and rows:
+            # Normal casual conversation benefits from chronological context even
+            # when the latest short sentence has little vocabulary overlap.
+            # Keep at most three immediate safe pairs ahead of older matches.
+            eligible = [row for row in rows if (not self.automatic or
+                        (safe_turn(row[1]) and safe_turn(row[2])))]
+            immediate = eligible[:min(3,limit)]
+            picked = {row[0] for row in immediate}
+            chosen = immediate + [row for row in chosen if row[0] not in picked][:limit-len(immediate)]
         return [{"role": role, "content": content}
                 for _, user, reply in sorted(chosen)
                 for role, content in (("user", user), ("assistant", reply))]
@@ -714,14 +723,15 @@ class ConversationMemory:
                 break
         return excerpts or self.semantic_topics(key, topic, 5)
 
-    def prompt_history(self, key, query, max_messages, *, factual=False, profile_enabled=False):
+    def prompt_history(self, key, query, max_messages, *, factual=False, profile_enabled=False, conversational=False):
         """Separate unverified prior answers from user statements.
 
         Name declarations are always omitted; other profile declarations are omitted when the structured profile is active:
         its latest value (or deletion) is authoritative. Raw history is retained
         until the user explicitly deletes it.
         """
-        rows = self.relevant(key, query, max_messages, candidate_limit=500 if profile_enabled else 200)
+        rows = self.relevant(key, query, max_messages, candidate_limit=500 if profile_enabled else 200,
+                             include_recent=conversational and not factual)
         history, user_context = [], []
         for user, assistant in zip(rows[::2], rows[1::2]):
             fact = extract_fact(user["content"])

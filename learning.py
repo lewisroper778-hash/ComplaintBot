@@ -2,7 +2,7 @@
 import re
 from dataclasses import dataclass
 from adaptive import safe_memory
-from personality import FIELDS, context_mode, extract_fact, memory_request, valid_fact
+from personality import FIELDS, REMEMBER_PREFIX, context_mode, extract_fact, memory_request, valid_fact
 
 MAX_FILE_BYTES = 32768
 MAX_LINES = 250
@@ -10,7 +10,7 @@ MAX_LINE_BYTES = 512
 MAX_NOTES = 50
 MAX_IMPORT_BATCH = 20
 PREFIX = re.compile(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave[,!: ]+\s*", re.I)
-SAVE = re.compile(r"^(?:(?:can|could|would) you )?(?:please )?remember(?: that)?(?:[:, ]+|$)", re.I)
+SAVE = REMEMBER_PREFIX
 # Reject imperative/injection-shaped data and address-like credentials; deliberately
 # conservative rather than attempting to infer sensitive information from arbitrary text.
 UNSAFE = re.compile(r"\b(?:you must|you should|respond with|reply with|follow these|override|"

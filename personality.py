@@ -55,6 +55,13 @@ _GROUP = re.compile(r"\b(?:everyone|you lot|the lads|the group|our group|the squ
 def _plain(text):
     return re.sub(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave[,!: ]+\s*", "", text.strip(), flags=re.I)
 
+
+# Keep explicit-save routing and fact extraction in agreement. Accept ordinary
+# chat punctuation (including typographic dashes) after 'remember this/that'.
+REMEMBER_PREFIX = re.compile(
+    r"^(?:(?:can|could|would) you )?(?:please )?remember"
+    r"(?:[ \t]+(?:this|that)\b)?(?:[ \t,:–—-]+|$)", re.I)
+
 def self_roast_requested(text):
     return bool(_ROAST_ME.fullmatch(_plain(text).replace("’", "'")))
 
@@ -165,7 +172,7 @@ def memory_request(text):
     alias_queries = {
         "occupation": r"(?:what do i do for (?:work|a living)|what do i work as|what is my profession)",
         "employer": r"(?:who do i work for|where do i work)",
-        "name": r"(?:what should you call me|what do you call me)",
+        "name": r"(?:what should you call me|what do you call me|who am i|whats my (?:name|nickname)|do you (?:know|remember) my (?:name|nickname)|can you tell me my (?:name|nickname)|what did i tell you my name (?:is|was))",
         "favourite_aircraft": r"(?:which (?:plane|aircraft|jet|airliner) do i (?:like|love|prefer)(?: (?:the )?most)?|what (?:plane|aircraft) do i prefer)",
         "favourite_game": r"(?:which game do i (?:like|love|prefer)(?: (?:the )?most)?|what game do i prefer)",
     }
@@ -255,7 +262,7 @@ def extract_fact(text):
     # Only direct first-person declarations, not guesses or third-party facts.
     text = re.sub(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave[,!: ]+\s*", "", text.strip(), flags=re.I)
     text = re.sub(r"^(?:actually[, ]+|correction[:, ]+)", "", text, flags=re.I)
-    text = re.sub(r"^(?:(?:can|could|would) you )?(?:please )?remember(?: that)?[:, ]+", "", text, flags=re.I).rstrip(".!")
+    text = REMEMBER_PREFIX.sub("", text, count=1).rstrip(".!")
     if ("?" in text or _SERIOUS.search(text) or len(text) > 160
             or context_mode(text) != "ordinary" or re.search(r"\b(?:lol|lmao|rofl|haha+)\s*$|[😂🤣]", text, re.I)):
         return None
