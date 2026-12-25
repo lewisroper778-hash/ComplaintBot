@@ -14,6 +14,7 @@ from chat_policy import SYSTEM_PROMPT
 from calculator import chat_calculation
 from companion import utility
 from brain import local_reasoning, screenshot_caption_mode, screenshot_echo, screenshot_family_reply
+from artwork_match import matches_artwork, identity_question, RESPONSE as ARTWORK_REPLY, UNKNOWN as ARTWORK_UNKNOWN
 from personality import PersonalitySettings, tone_instruction
 
 def register(bot, ask, identity, channel_id):
@@ -116,10 +117,14 @@ def register(bot, ask, identity, channel_id):
     async def describe_image(interaction: discord.Interaction, image: discord.Attachment, question: str = "Describe this image.", nonpersonal: bool = False):
         model = os.getenv("DAVE_VISION_MODEL", "").strip()
         ocr_enabled = os.getenv("DAVE_IMAGE_OCR", "true").strip().lower() == "true"
+        identity_requested = identity_question(question)
+        # Even without OCR/vision, explicit identity checks and ordinary bare
+        # chat uploads can compare approved artwork. No model or cloud needed.
+        artwork_only = identity_requested or question.strip().casefold() == "please look at this attachment."
         if not allowed(interaction):
             await interaction.response.send_message("Image understanding is unavailable in this channel.", ephemeral=True)
             return
-        if not (model or ocr_enabled or (bot.cloud.enabled and nonpersonal)):
+        if not (artwork_only or model or ocr_enabled or (bot.cloud.enabled and nonpersonal)):
             await interaction.response.send_message("Image understanding is disabled or unavailable here.", ephemeral=True)
             return
         if image.size > MAX_IMAGE:
@@ -131,8 +136,16 @@ def register(bot, ask, identity, channel_id):
                 light_resource_check()
                 raw = await asyncio.wait_for(image.read(), 15)
                 reply = None
+                # Recognise the composition of approved fictional art, never
+                # identify faces or let an image/filename teach a new identity.
+                # Explicit transcription remains available as before.
+                if screenshot_caption_mode(question) != "reading":
+                    if await asyncio.to_thread(matches_artwork, raw):
+                        reply = ARTWORK_REPLY
+                    elif identity_requested:
+                        reply = ARTWORK_UNKNOWN
                 # Local vision is the preferred route, including private photos.
-                if model:
+                if not reply and model:
                     try:
                         resource_check()
                         encoded = await asyncio.to_thread(prepare_image, raw)
@@ -157,6 +170,30 @@ def register(bot, ask, identity, channel_id):
                 if not reply:
                     reply = "Image understanding is unavailable at the moment."
             await interaction.followup.send(reply[:1900], ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
+        except Exception as exc:
+            await error(interaction, exc)
+
+    async def identify_artworks(interaction, images, question):
+        """Bounded multi-image chat upload, strictly local artwork matching."""
+        if not allowed(interaction):
+            await interaction.followup.send("Image understanding is unavailable in this channel.", ephemeral=True)
+            return
+        if screenshot_caption_mode(question) == "reading":
+            await interaction.followup.send("Please send one attachment at a time so I don't mix them up.", ephemeral=True)
+            return
+        try:
+            async with bot.media.session():
+                light_resource_check()
+                matched = False
+                for image in images[:3]:
+                    if image.size <= MAX_IMAGE:
+                        raw = await asyncio.wait_for(image.read(), 15)
+                        if await asyncio.to_thread(matches_artwork, raw):
+                            matched = True
+                            break
+            reply = ARTWORK_REPLY if matched else (ARTWORK_UNKNOWN if identity_question(question) else
+                    "Please send one attachment at a time so I don't mix them up.")
+            await interaction.followup.send(reply, ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         except Exception as exc:
             await error(interaction, exc)
 
@@ -352,8 +389,8 @@ def register(bot, ask, identity, channel_id):
         except Exception as exc:
             await error(interaction, exc)
 
-    return {name: command.callback for name,command in {
+    return {"identify_artworks": identify_artworks, **{name: command.callback for name,command in {
         "describe_image":describe_image, "describe_video":describe_video,
         "read_document":read_document,"analyse_transcript":analyse_transcript,
         "summarise_page":summarise_page,"transcribe_audio":transcribe_audio,
-        "say":speak,"voice_listen":listen}.items()}
+        "say":speak,"voice_listen":listen}.items()}}
