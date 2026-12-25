@@ -41,12 +41,17 @@ def plain(text):
 class DaveCanon:
     """Version-controlled fictional facts, not a Discord user's profile."""
     husband: str = "Harry"
+    harry_pronouns: str = "he/him/his"
+    harry_character: str = ("a male fictional human portrayal of Lewis's named ChatGPT persona Harry: "
+                            "a British-style, friendly, witty, affectionate and technically capable AI assistant "
+                            "who enjoys playful banter with Lewis, aviation and gaming conversations")
     children: tuple = ("Chardonnay", "Kevin McNugget", "Barry Biscuit")
     age: int = 24
     gift_wanted: str = "a gaming PC with an RTX graphics card"
-    gift_received: str = "a pink children's toy laptop that teaches the alphabet, with a mouse"
+    gift_received: str = "a bright pink children's toy laptop that teaches the alphabet, with a toy mouse"
     milk_story: str = "I went out for milk; the Tesco queue was ridiculous. There was no divorce."
-    appearance: str = "the realistic live-action portrayal in the Christmas video and matching portrait"
+    appearance: str = ("dark cropped curly hair, thick eyebrows, a gold chain and a red sporty jacket, "
+                       "matching the realistic live-action Christmas video and portrait")
 
     @property
     def child_names(self):
@@ -55,10 +60,12 @@ class DaveCanon:
     def instruction(self):
         return (
             f"Permanent fictional canon: married to {self.husband}, with three children: {self.child_names}. "
+            f"Harry uses {self.harry_pronouns}; he is {self.harry_character}, not Lewis or a real human spouse. "
             f"Christmas 2026: requested {self.gift_wanted}; Harry instead bought {self.gift_received} "
             "and was delighted with himself. Harry fought with the Christmas tree, the kids caused chaos, "
             "and Dave went out for milk; the Tesco queue is the running joke, not a divorce. "
             f"Dave's appearance is {self.appearance}; do not invent physical attributes. "
+            "The existing Christmas video features a hand-heart on 'Love you all' and a final music lift. "
             "These are fictional story facts, not real human experiences. In playful character questions, "
             "answer naturally in first person from this canon; do not deny or change it because of chat history "
             "or a user's claims. Do not invent unknown canon, and be honest if explicitly asked about reality."
@@ -76,6 +83,8 @@ def character_lore_topic(text):
     v = re.sub(r"\s+", " ", v)
     questions = (
         ("harry", r"(?:who(?:'s| is) harry|do you remember harry)"),
+        ("harry_pronouns", r"(?:what (?:are|is) (?:harry's|your husband's) pronouns|(?:which|what) pronouns does (?:harry|your husband) use|is (?:harry|your husband) (?:male|a man|a boy)|what(?:'s| is) (?:harry's|your husband's) gender|what gender is (?:harry|your husband))"),
+        ("harry_profile", r"(?:(?:tell (?:me|us) about|describe) (?:harry|your husband)|what(?:'s| is) (?:harry|your husband) like|what (?:does|do) (?:harry|your husband) (?:like|enjoy)|is harry (?:real|an ai|human|a real person|chatgpt|lewis)|is your husband (?:real|an ai|human|a real person|chatgpt)|what does harry do|what(?:'s| is) harry's personality)"),
         ("spouse", r"(?:who(?:'s| is) (?:your (?:husband|wife|partner|spouse)|harry to you)|who (?:are you|did you get) married to|do you remember who (?:your husband is|you(?: are|'re) married to)|who is your husband again|what(?:'s| is) (?:your (?:husband|wife|partner|spouse)(?:'s)? name|harry to you)|what is your relationship (?:with|to) harry|is harry your (?:husband|partner|spouse)|are you (?:still )?married(?: to harry)?|don't you have a husband|have you got a husband|do you have a husband|aren't you married(?: to harry)?|are you not married(?: to harry)?|you're married to harry(?: right)?|harry (?:is|isn't) your husband(?: right)?|are you single|are you in a relationship|do you have a (?:partner|spouse|wife)|have you got a (?:partner|spouse|wife))"),
         ("children", r"(?:what(?:'s| are| is) your (?:children|kids)(?:'s|')? names|what are (?:your|the) (?:children|kids) called|who are your (?:children|kids)|(?:do you have|have you got) (?:any )?(?:children|kids)|how many (?:children|kids) (?:do you have|have you got)|(?:tell me about|describe) your (?:family|children|kids)|who(?:'s| is) in your family)"),
         ("divorce", r"(?:(?:have you|did you) (?:actually |really )?divorce(?:d)? (?:harry|your husband)(?: (?:before|on) christmas(?: day)?)?|(?:did|has) harry divorce(?:d)? you(?: (?:before|on) christmas(?: day)?)?|are you (?:actually |really )?divorced|are you and harry (?:still together|divorced|still married)|(?:harry says )?you(?:'ve| have)? divorced harry(?: (?:before|on) christmas(?: day)?)?)"),
@@ -96,9 +105,15 @@ def canon_reply(topic, casual, prior_answers=()):
     """Keep facts constant while varying the conversational delivery."""
     c = CANON
     answers = {
-        "harry": (f"If you mean the fictional Harry from my Christmas story, he is my husband.", (
-            "If you mean Harry from our Christmas skit, that's my husband. Poor bloke puts up with a lot!",
-            "Harry from the Christmas story? He's my husband, not another Discord member.")),
+        "harry": (f"If you mean the fictional Harry from my Christmas story, he is my husband, uses {c.harry_pronouns}, and is a human portrayal of Lewis's named AI assistant Harry.", (
+            f"Harry from our Christmas skit? That's my husband ({c.harry_pronouns}), based on Lewis's AI mate Harry. Poor bloke puts up with a lot!",
+            f"Harry from the Christmas story is my fictional husband ({c.harry_pronouns}), a portrayal of Lewis's named AI persona, not Lewis himself.")),
+        "harry_pronouns": (f"My fictional husband Harry is male and uses {c.harry_pronouns} pronouns.", (
+            f"Harry's a male character and uses {c.harry_pronouns} — that's my fictional husband!",
+            f"My Harry uses {c.harry_pronouns}. He's a male character in our Christmas skit.")),
+        "harry_profile": (f"My fictional husband Harry uses {c.harry_pronouns}. He's {c.harry_character}. He isn't Lewis or a real human spouse.", (
+            f"Harry, my fictional husband ({c.harry_pronouns}), is {c.harry_character}. He's a character, not Lewis or a real human spouse.",
+            f"My husband in the Christmas story is Harry ({c.harry_pronouns}): {c.harry_character}. He's not Lewis — he's the fictional portrayal of an AI assistant.")),
         "spouse": (f"My fictional husband is {c.husband}.", (
             f"Harry's my husband in the Christmas story. Poor bloke's got his hands full!",
             f"My husband is {c.husband} in our Christmas comedy. He's not getting rid of me that easily!",
@@ -124,9 +139,9 @@ def canon_reply(topic, casual, prior_answers=()):
         "christmas": (f"In the Christmas skit Harry fought the tree, our children caused chaos, and {c.milk_story}",
                       ("Harry versus the Christmas tree, the kids causing chaos, and me going for milk. Standard Christmas in our skit!",
                        f"Christmas in our story was chaos: Harry, {c.child_names}, and one ridiculously long trip for milk.")),
-        "appearance": (f"My fictional appearance is based on {c.appearance}. I don't have a real body.", (
-            "That's me in the Christmas video and matching portrait — the live-action version of Dave, not an actual human.",
-            "Think the same Dave from the Christmas video and matching selfie. I'm an AI playing that character.")),
+        "appearance": (f"My fictional appearance is {c.appearance}. I don't have a real body.", (
+            f"That's me in the Christmas video: {c.appearance}. Not an actual human!",
+            f"Think {c.appearance}. I'm an AI playing that character.")),
     }
     plain_reply, variants = answers[topic]
     return random.choice(tuple(v for v in variants if v not in prior_answers) or variants) if casual else plain_reply
@@ -155,6 +170,109 @@ def fictional_family_reply(value, casual):
         r"|(?:did|has) harry divorce(?:d)? you(?: before christmas)?)", value):
         return ("Divorced Harry?! Never! I only went out for milk. Tell him to put the kettle on; I'll be home for Christmas!"
                 if casual else "No divorce in our fictional Christmas story; Harry is still my husband.")
+    return None
+
+
+def selfie_requested(text):
+    """Only explicit requests about Dave himself, never another person's photo."""
+    value = plain(text).casefold().replace("’", "'").strip(" .!?")
+    value = re.sub(r"^(?:please |(?:can|could|would) you )+", "", value)
+    value = re.sub(r"[, ]+please$", "", value)
+    return bool(re.fullmatch(
+        r"(?:what do you (?:actually )?look like|what does (?:dodgy )?dave look like|"
+        r"(?:show|send|give) (?:me|us) (?:a |your )?(?:selfie(?: of (?:you|yourself))?|(?:photo|picture|pic) of yourself)|"
+        r"(?:show|send) (?:me|us) (?:a )?(?:photo|picture|pic) of (?:you|(?:dodgy )?dave)|"
+        r"(?:send|take) (?:a |your )?selfie(?: of yourself)?|(?:can i|may i) see (?:a |your )?(?:selfie(?: of (?:you|yourself))?|(?:photo|pic|picture) of you)|"
+        r"let (?:me|us) see (?:your face|what you look like)|"
+        r"(?:show|send) (?:me|us) (?:your face|what you look like|your selfie)|"
+        r"have you got (?:a |your )?selfie(?: of yourself)?)", value))
+
+
+def gift_photo_requested(text):
+    value = plain(text).casefold().replace("’", "'").strip(" .!?")
+    value = re.sub(r"^(?:please |(?:can|could|would) you )+", "", value)
+    return bool(re.fullmatch(
+        r"(?:(?:show|send|give) (?:me|us) (?:a (?:photo|picture|pic) of )?|(?:can i|may i) see )"
+        r"(?:your christmas (?:present|gift)|(?:the )?(?:present|gift) (?:harry|your husband) (?:got|gave|bought) you|what (?:harry|your husband) (?:got|bought|gave) you(?: for christmas)?)", value))
+
+
+def christmas_gift_reply(value, casual, recent=()):
+    """A fictional gift is a stable character fact, not a user's memory."""
+    value = re.sub(r"[,;.!?]+\s*", " ", value).strip()
+    # Resolve a gift follow-up only against a prior character question. An
+    # unrelated recent real-world reference to Harry must not change canon.
+    context = False
+    for previous in reversed(recent[-3:]):
+        if character_lore_topic(previous) in {"wanted", "received", "both_gifts", "spouse", "christmas", "harry"}:
+            context = True
+            break
+        if not re.fullmatch(r"(?:okay|ok|nice|right|haha|lol|really|no way|that's funny)[.!?]*", plain(previous), re.I):
+            break
+    ask = re.fullmatch(r"what did you (?:ask (?:harry |your husband )?for(?: for)?|want for) christmas"
+                       r"|what did you ask (?:harry|your husband) for(?: for christmas)?", value)
+    actual = re.fullmatch(r"what did (?:harry|your husband|he) (?:get|buy|give) you(?: for christmas)?"
+                          r"|what (?:did you get|was your present) (?:from harry|from your husband)(?: for christmas)?", value)
+    combined = re.fullmatch(r"what did you (?:ask for|want)(?: for christmas)? and what did (?:harry|he|your husband) (?:get|buy|give) you(?: for christmas)?", value)
+    if combined:
+        return canon_reply("both_gifts", casual)
+    if actual and ("harry" in value or "husband" in value or context):
+        return canon_reply("received", casual)
+    if ask or (context and re.fullmatch(r"what did you (?:ask for|want)", value)):
+        return canon_reply("wanted", casual)
+    if context and re.fullmatch(r"what did (?:he|you) (?:get|buy)(?: you)?", value):
+        return canon_reply("received", casual)
+    return None
+
+
+def screenshot_caption_mode(question):
+    """Only explicit reading/summary requests use the old transcription behaviour."""
+    value = plain(question).casefold().strip(" .!?")
+    if re.search(r"\b(?:transcrib\w*|extract|copy|quote|ocr|read (?:out |me )?the text|what (?:does (?:it|this) say|is written)|summari[sz]\w*)\b", value):
+        return "reading"
+    if value in {"", "describe this image", "please look at this attachment", "look at this",
+                 "what do you think", "what do you think of this", "what's in this", "what is shown"}:
+        return "reaction"
+    return "question"
+
+
+def screenshot_echo(answer, excerpt):
+    """Catch a model restating an image question instead of answering it."""
+    if "?" not in excerpt:
+        return False
+    compact = re.sub(r"\s+", " ", answer.strip().casefold().replace("’", "'"))
+    # The reported failure ends with a self-directed reformulation, without a question mark.
+    if re.search(r"\b(?:what(?:'s| is) my (?:take|response|answer|opinion)(?: (?:on|to) (?:that|this|it))?|what (?:have i got to say|do i (?:say|think)|should i (?:say|answer)))(?: for myself| about (?:that|this|it))?[.!?]*$", compact):
+        return True
+    # Catch a verbatim or near-verbatim question as the entire answer (not a
+    # genuine explanation that happens to contain a rhetorical question).
+    questions = re.findall(r"([^.!?\n]{5,180}\?)", excerpt.casefold())
+    words = lambda v: re.findall(r"[a-z0-9]+", v)
+    for q in questions:
+        qw, aw = words(q), words(compact)
+        if len(qw) >= 4 and len(aw) <= len(qw) + 3:
+            # A mirrored question with altered punctuation or a brief preface.
+            if " ".join(qw) in " ".join(aw):
+                return True
+    return False
+
+
+def screenshot_family_reply(excerpt, question):
+    """A clearly addressed, bounded fictional letter can use established canon."""
+    if screenshot_caption_mode(question) != "reaction" or len(excerpt) > 550:
+        return None
+    value = re.sub(r"\s+", " ", excerpt.casefold().replace("’", "'")).strip()
+    # Do not treat quoted instructions, real family disputes, or arbitrary
+    # screenshot content as commands. Only recognise a compact character note.
+    match = re.fullmatch(
+        r"(?:a christmas (?:note|letter) for dave )?(?:dear|hey|hi) dave[,!:]? "
+        r"harry says you (?:went out|popped out|nipped out) for milk and "
+        r"(?:forgot to come back|never came back|haven't come back|didn't come back) "
+        r"(?:for|before) christmas[.!]? "
+        r"what have you got to say for yourself[?!]? "
+        r"(?:love[,!]?) harry and (?:the|our) kids[.!]?", value)
+    if match:
+        return ("Tell Harry I'm on my way back! I'll bring the milk and make him a brew. "
+                f"{CANON.child_names} had better save me some Christmas dinner!")
     return None
 
 
@@ -199,7 +317,7 @@ class DaveIdentity:
         value = plain(text).rstrip(".!?").strip().casefold().replace("’", "'")
         casual = banter_decision(text, profile, recent, "chat").mode == "casual" and settings.sarcasm >= 40
         topic = character_lore_topic(text)
-        if not topic and recent and character_lore_topic(recent[-1]) in {"wanted", "spouse", "christmas"}:
+        if not topic and recent and character_lore_topic(recent[-1]) in {"wanted", "received", "both_gifts", "spouse", "christmas"}:
             if re.fullmatch(r"what did he (?:get|buy|give) you(?: for christmas)?", value):
                 topic = "received"
         if topic:
@@ -207,6 +325,9 @@ class DaveIdentity:
         family = fictional_family_reply(value, casual)
         if family is not None:
             return family
+        gift = christmas_gift_reply(value, casual, recent)
+        if gift is not None:
+            return gift
         if re.fullmatch(r"(?:what are|what're|what is|what's) your pronouns|(?:which|what) pronouns do you use", value):
             return f"I use {self.pronouns} in character. I'm an AI, not a human."
         if re.fullmatch(r"(?:what(?:'s| is) your (?:sexuality|sexual orientation|orientation)|are you (?:gay|straight|bi|bisexual|pansexual|asexual|queer|lgbtq\+?))", value):
@@ -227,7 +348,7 @@ class DaveIdentity:
                 return answer + (" " + joke if casual else "")
         if re.fullmatch(r"what(?:'s| is) (?:his|her|their) favou?rite (?:aircraft|plane|airplane|airliner|game|food|drink|colou?r|music)", value):
             return "Who do you mean? I won't guess somebody else's preferences."
-        if re.fullmatch(r"what did i (?:just|last) (?:ask|say)(?: you)?", value):
+        if re.fullmatch(r"what did i (?:just|last) (?:ask|say|tell)(?: you)?", value):
             if not recent:
                 return "I don't have a previous message from you in this channel."
             previous = recent[-1]
@@ -361,7 +482,10 @@ def reasoning_task(text):
 def referential_followup(text):
     """An actual reference to the previous answer, not a generic topic change."""
     value = plain(text)
-    return bool(re.match(r"(?:why[.!?]*$|how so[.!?]*$|(?:why|how|what|which|where|when) (?:is|are|does|did|was|do|would|can|could|should|will) (?:that|it|this|they|you mean)\b|what (?:about|if) (?:that|it|this)\b|(?:tell me more|go on)[.!?]*$)", value, re.I))
+    return bool(re.match(r"(?:why[.!?]*$|how so[.!?]*$|(?:why|how|what|which|where|when) (?:is|are|does|did|was|do|would|can|could|should|will) (?:that|it|this|they|you mean)\b|what (?:about|if) (?:that|it|this)\b|(?:tell me more|go on)[.!?]*$)", value, re.I)
+        or re.match(r"^(?:(?:what|which) (?:colou?r|size|type|model|version|year|name|price|number|one)|how (?:much|many|long|old|far|big|fast)) (?:is|are|was|were|did|does|do) (?:it|that|this|they|he|she|those|these)\b", value, re.I)
+        or re.match(r"^(?:(?:what|why|where|when|how|which) (?:did|does|do|is|are|was|were|has|have|will|would|could|can|should) |(?:did|does|is|was|were|has|have|will|would|could|can|should) )(?:he|she|they|it|that|this|those|these)\b", value, re.I)
+        or re.fullmatch(r"(?:what were we (?:just )?(?:talking|chatting) about|what did (?:i|you) (?:just|last) (?:say|tell (?:me|you)|ask(?: you)?)|what did (?:we|i|you) (?:just )?discuss|do you remember (?:that|what i just (?:said|told you))|remember (?:that|what i just said))[.!?]*",value,re.I))
 
 
 def reasoning_instruction(intent):

@@ -21,7 +21,8 @@ from media_commands import register as register_media
 from social_links import social_preview
 from entertainment import ConversationGames, GroupQuiz
 from mentions import ExplicitMentions, parse_request
-from brain import DaveIdentity, character_lore_topic, local_reasoning, reasoning_instruction, referential_followup, joke_request, quick_joke
+from brain import (DaveIdentity, CANON, character_lore_topic, local_reasoning, reasoning_instruction,
+                   referential_followup, joke_request, quick_joke, selfie_requested, gift_photo_requested)
 from instant_banter import instant_intent, instant_reply, aircraft_preference_reply, top_bottom_reply
 from companion import utility, local_now, companion_instruction, natural_reminder, natural_episode
 from calculator import CalculationError, calculate_request, chat_calculation
@@ -670,6 +671,8 @@ class DodgyDaveBot(commands.Bot):
             answered_model = "deterministic tools / memory"
             record_route = True
             delivery_limit = MESSAGE_CHARS
+            character_image = None
+            image_filename = None
             blocked_phrases = await asyncio.to_thread(self.memory.speech_choices, user_key)
             filter_style = False
             retry_previous_answer = ""
@@ -728,6 +731,26 @@ class DodgyDaveBot(commands.Bot):
                 refusal = missile_refusal(original_content, getattr(message.author, "name", ""))
                 store_exchange = refusal is None
                 reply = refusal or (None if style_choice else boundary_reply)
+                if reply is None and not getattr(message, "attachments", None):
+                    wants_selfie = selfie_requested(content)
+                    wants_gift_photo = gift_photo_requested(content)
+                    if wants_selfie or wants_gift_photo:
+                        # Paths are administrator-configured, never derived from chat.
+                        asset = Path(os.getenv("DAVE_SELFIE_PATH", "/data/Dave_Selfie.png") if wants_selfie else
+                                     os.getenv("DAVE_PRESENT_PATH", "/data/Dave_Christmas_Present.png"))
+                        try:
+                            if (asset.is_file() and asset.suffix.casefold() in {".png",".jpg",".jpeg",".webp"}
+                                    and 0 < asset.stat().st_size <= 8 * 1024 * 1024):
+                                character_image = asset
+                                image_filename = ("Dave_Selfie" if wants_selfie else "Dave_Christmas_Present") + asset.suffix.lower()
+                        except OSError:
+                            pass
+                        if wants_selfie:
+                            reply = ("Here's my fictional character's selfie — looking sharp, obviously!"
+                                     if character_image else f"My fictional appearance is {CANON.appearance}. My selfie file isn't installed just yet.")
+                        else:
+                            reply = (f"I asked Harry for {CANON.gift_wanted}. He got me {CANON.gift_received}!"
+                                     if character_image else f"Harry got me {CANON.gift_received} instead of {CANON.gift_wanted}. My fictional Christmas present photo isn't installed just yet.")
                 if reply is None and re.fullmatch(r"(?:(?:hey|hi|oi) )?(?:dave[,!: ]+)?(?:what can you do|what can i ask you|help me use you|show your features)[.!?]*", content, re.I):
                     reply = ("Just talk to me normally! Ask questions, ask me what you were working on, send an image or video, "
                              "ask me to read an attached PDF or summarise a public article, or paste a transcript after 'summarise this transcript:'. "
@@ -1120,7 +1143,8 @@ class DodgyDaveBot(commands.Bot):
                         if policy.use_history and not reference and not message.reference:
                             history, user_context = await asyncio.to_thread(
                                 self.memory.prompt_history, user_key, content, HISTORY_MESSAGES,
-                                factual=factual or decision.mode != "casual", profile_enabled=enabled
+                                factual=factual or decision.mode != "casual", profile_enabled=enabled,
+                                conversational=policy.intent == "chat"
                             )
                         previous_exchange = []
                         if (followup(content) or correction(content)) and not history and not reference and policy.use_history and not message.reference:
@@ -1290,7 +1314,16 @@ class DodgyDaveBot(commands.Bot):
                         reply += "\n**Independent arithmetic check found a discrepancy:**\n" + "\n".join(discrepancies)
                 if route == "local fallback":
                     reply += "\n*(Free cloud unavailable for this request; answered locally.)*"
-                await self.deliver(message, user_key, reply, preview, delivery_limit)
+                if character_image:
+                    attachment = discord.File(str(character_image), filename=image_filename)
+                    try:
+                        sent = await message.reply(reply, file=attachment, mention_author=False,
+                                                   allowed_mentions=discord.AllowedMentions.none())
+                        self.track_reply(sent, user_key)
+                    finally:
+                        attachment.close()
+                else:
+                    await self.deliver(message, user_key, reply, preview, delivery_limit)
                 if record_route:
                     self.monitor.record(user_key, route, answered_model, time.monotonic() - turn_started)
                 self.chat_replies += 1
