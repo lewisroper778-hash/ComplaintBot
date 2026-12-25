@@ -55,6 +55,13 @@ _GROUP = re.compile(r"\b(?:everyone|you lot|the lads|the group|our group|the squ
 def _plain(text):
     return re.sub(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave[,!: ]+\s*", "", text.strip(), flags=re.I)
 
+
+# Keep explicit-save routing and fact extraction in agreement. Accept ordinary
+# chat punctuation (including typographic dashes) after 'remember this/that'.
+REMEMBER_PREFIX = re.compile(
+    r"^(?:(?:can|could|would) you )?(?:please )?remember"
+    r"(?:[ \t]+(?:this|that)\b)?(?:[ \t,:–—-]+|$)", re.I)
+
 def self_roast_requested(text):
     return bool(_ROAST_ME.fullmatch(_plain(text).replace("’", "'")))
 
@@ -255,7 +262,7 @@ def extract_fact(text):
     # Only direct first-person declarations, not guesses or third-party facts.
     text = re.sub(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave[,!: ]+\s*", "", text.strip(), flags=re.I)
     text = re.sub(r"^(?:actually[, ]+|correction[:, ]+)", "", text, flags=re.I)
-    text = re.sub(r"^(?:(?:can|could|would) you )?(?:please )?remember(?: that)?[:, ]+", "", text, flags=re.I).rstrip(".!")
+    text = REMEMBER_PREFIX.sub("", text, count=1).rstrip(".!")
     if ("?" in text or _SERIOUS.search(text) or len(text) > 160
             or context_mode(text) != "ordinary" or re.search(r"\b(?:lol|lmao|rofl|haha+)\s*$|[😂🤣]", text, re.I)):
         return None
