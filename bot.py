@@ -918,6 +918,19 @@ class DodgyDaveBot(commands.Bot):
                                  "Say “show me my memories” to view them privately.")
                     else:
                         reply = "I don't have any permanent personal facts or notes saved for you here. Tell me an ordinary preference or say “remember note: topic = detail”."
+                # Resolve first-person recall before the save parser, games or model routing.
+                personal_request = memory_request(content) if reply is None else None
+                if personal_request and personal_request[0] == "recall" and not getattr(message, "attachments", None):
+                    field = personal_request[1]
+                    enabled = await asyncio.to_thread(self.memory.profile_enabled, user_key)
+                    profile = await asyncio.to_thread(self.memory.facts, user_key) if enabled else {}
+                    label = field.replace("_", " ")
+                    if field in profile:
+                        reply = f"You told me your {label} is {profile[field]}."
+                    elif field == "name":
+                        reply = f"Your Discord display name is {message.author.display_name}; I don't have a saved preferred name."
+                    else:
+                        reply = f"I don't have your {label} saved." + (" Tell me what it is and I'll remember." if enabled else " Enable /profile first if you'd like me to save it.")
                 if reply is None and explicit_save(original_content) and not re.match(r"^remember (?:this )?event:", clean_memory_text(content), re.I):
                     store_exchange = False
                     if len(original_content) > MAX_INPUT_CHARS:
