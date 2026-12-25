@@ -172,7 +172,7 @@ def memory_request(text):
     alias_queries = {
         "occupation": r"(?:what do i do for (?:work|a living)|what do i work as|what is my profession)",
         "employer": r"(?:who do i work for|where do i work)",
-        "name": r"(?:what should you call me|what do you call me)",
+        "name": r"(?:what should you call me|what do you call me|who am i|whats my (?:name|nickname)|do you (?:know|remember) my (?:name|nickname)|can you tell me my (?:name|nickname)|what did i tell you my name (?:is|was))",
         "favourite_aircraft": r"(?:which (?:plane|aircraft|jet|airliner) do i (?:like|love|prefer)(?: (?:the )?most)?|what (?:plane|aircraft) do i prefer)",
         "favourite_game": r"(?:which game do i (?:like|love|prefer)(?: (?:the )?most)?|what game do i prefer)",
     }
