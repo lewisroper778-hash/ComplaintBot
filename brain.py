@@ -196,6 +196,23 @@ def selfie_requested(text):
         r"have you got (?:a |your )?selfie(?: of yourself)?)", value))
 
 
+def wave_video_requested(text):
+    """Only direct requests for Dave's fictional character clip, not arbitrary videos."""
+    value = plain(text).casefold().replace("’", "'").strip(" .!?")
+    value = re.sub(r"^(?:please |(?:can|could|would) you )+", "", value)
+    value = re.sub(r"[, ]+please$", "", value)
+    value = " ".join(value.split())
+    return bool(re.fullmatch(
+        r"(?:are you (?:actually |really |even )?(?:real|alive|human|a (?:real person|human(?: being)?))"
+        r"|are you (?:actually )?real or (?:an? )?(?:ai|bot)"
+        r"|(?:prove|show) (?:to me |to us |me |us )?(?:that )?(?:you are|you're) (?:actually |really )?(?:real|alive|not a bot)"
+        r"|(?:show|send|give) (?:me|us) (?:a |your )?(?:video|clip) of (?:you(?:rself)?|(?:dodgy )?dave)(?: waving| saying hello)?"
+        r"|(?:show|send|give) (?:me|us) (?:your |the |a )?(?:wave|waving|proof[- ]of[- ]life) (?:video|clip)"
+        r"|(?:show|send) (?:me|us) (?:you(?:rself)?|(?:dodgy )?dave) waving"
+        r"|(?:wave|say hello)(?: (?:at|to) (?:me|us|everyone))?"
+        r"|(?:can i|may i) see (?:a |your )?(?:video|clip) of (?:you(?:rself)?|(?:dodgy )?dave)(?: waving)?)", value))
+
+
 def gift_photo_requested(text):
     value = plain(text).casefold().replace("’", "'").strip(" .!?")
     value = re.sub(r"^(?:please |(?:can|could|would) you )+", "", value)
