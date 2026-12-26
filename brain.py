@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from fractions import Fraction
 
 from calculator import calculate, format_result, CalculationError
-from personality import banter_decision
+from personality import banter_decision, memory_language
 
 _PREFIX = re.compile(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave[,!: ]+\s*", re.I)
 _NUM = r"[+-]?(?:\d{1,12}(?:\.\d{1,6})?|\.\d{1,6})"
@@ -77,12 +77,12 @@ CANON = DaveCanon()
 
 def character_lore_topic(text):
     """Recognise bounded direct character questions, not real third-party or mixed tasks."""
-    v = plain(text).casefold().replace("’", "'").strip(" .!?")
+    v = memory_language(plain(text)).casefold().strip(" .!?")
     v = re.sub(r"^(?:so|wait|hang on|oi|mate)[, ]+", "", v)
     v = re.sub(r"[, ]+(?:dave|mate|then|again|please)$", "", v).strip(" .!?")
     v = re.sub(r"\s+", " ", v)
     questions = (
-        ("harry", r"(?:who(?:'s| is) harry|do you remember harry)"),
+        ("harry", r"(?:who(?:'s| is) harry|do you remember harry|who is your harry)"),
         ("harry_pronouns", r"(?:what (?:are|is) (?:harry's|your husband's) pronouns|(?:which|what) pronouns does (?:harry|your husband) use|is (?:harry|your husband) (?:male|a man|a boy)|what(?:'s| is) (?:harry's|your husband's) gender|what gender is (?:harry|your husband))"),
         ("harry_profile", r"(?:(?:tell (?:me|us) about|describe) (?:harry|your husband)|what(?:'s| is) (?:harry|your husband) like|what (?:does|do) (?:harry|your husband) (?:like|enjoy)|is harry (?:real|an ai|human|a real person|chatgpt|lewis)|is your husband (?:real|an ai|human|a real person|chatgpt)|what does harry do|what(?:'s| is) harry's personality)"),
         ("spouse", r"(?:who(?:'s| is) (?:your (?:husband|wife|partner|spouse)|harry to you)|who (?:are you|did you get) married to|do you remember who (?:your husband is|you(?: are|'re) married to)|who is your husband again|what(?:'s| is) (?:your (?:husband|wife|partner|spouse)(?:'s)? name|harry to you)|what is your relationship (?:with|to) harry|is harry your (?:husband|partner|spouse)|are you (?:still )?married(?: to harry)?|don't you have a husband|have you got a husband|do you have a husband|aren't you married(?: to harry)?|are you not married(?: to harry)?|you're married to harry(?: right)?|harry (?:is|isn't) your husband(?: right)?|are you single|are you in a relationship|do you have a (?:partner|spouse|wife)|have you got a (?:partner|spouse|wife))"),
@@ -95,7 +95,13 @@ def character_lore_topic(text):
         ("christmas", r"(?:how was your christmas(?: day)?|how(?:'s| is) your christmas(?: going)?|what happened (?:at|on) christmas(?: day)?|what did you do for christmas|(?:tell me about|describe) your christmas(?: video| day)?)"),
         ("appearance", r"(?:what do you look like|how do you look|describe your appearance|what(?:'s| is) your appearance|what does (?:dodgy )?dave look like)"),
     )
-    for topic, pattern in questions:
+    alternate = {
+        "spouse": r"(?:what(?:'s| is) the name of your husband|who did you marry|who are you married with|who are you married to again|whos your husband)",
+        "children": r"(?:name your (?:kids|children)|what(?:'re| are) your kids called|how many kids have you got|what(?:'s| is) the name of your kids|what are your kids names)",
+        "harry_pronouns": r"(?:what pronouns has harry got|does harry use he/him|what are harrys pronouns)",
+        "appearance": r"(?:describe yourself physically|what do you look like in the video)",
+    }
+    for topic, pattern in (*questions, *alternate.items()):
         if re.fullmatch(pattern, v):
             return topic
     return None
@@ -314,7 +320,7 @@ class DaveIdentity:
         return canon_reply(topic, casual, prior_answers)
 
     def reply(self, text, profile, settings, recent=()):
-        value = plain(text).rstrip(".!?").strip().casefold().replace("’", "'")
+        value = memory_language(plain(text)).rstrip(".!?").strip().casefold()
         casual = banter_decision(text, profile, recent, "chat").mode == "casual" and settings.sarcasm >= 40
         topic = character_lore_topic(text)
         if not topic and recent and character_lore_topic(recent[-1]) in {"wanted", "received", "both_gifts", "spouse", "christmas"}:
@@ -355,7 +361,7 @@ class DaveIdentity:
             if re.search(r"\b(?:password|passcode|token|api key|secret|credit card|bank account)\b", previous, re.I):
                 return "Your last message may contain private information, so I won't repeat it."
             return "You just said: " + previous[:300]
-        if re.fullmatch(r"who are you|what(?:'s| is) your name|who am i talking to", value):
+        if re.fullmatch(r"who are you|what(?:'s| is) your name|who am i talking to|what do i call you|what are you called|what should i call you", value):
             if casual and settings.swearing >= 80:
                 return "I'm Dave ya fucking muppet"
             return "I'm Dave."
@@ -534,3 +540,4 @@ def quick_joke(text, profile, settings, recent_users=(), recent_replies=(), choo
     seen = set(recent_replies)
     available = [line for line in JOKES if line not in seen]
     return choose(available) if available else None
+
