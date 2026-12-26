@@ -12,6 +12,9 @@ from conversation import FILLERS
 from natural_learning import research_cache_key, sourced_receipt
 from learning import Entry, MAX_NOTES, MAX_IMPORT_BATCH, parse_line, safe_value, explicit_save
 from chat_policy import followup
+from semantic_memory import CUSTOM_PREFIX, MAX_CUSTOM_FIELDS, valid_label, parse_custom, fallback_source
+from personality import REMEMBER_PREFIX
+from learning import clean
 from personality import valid_fact, FIELDS, extract_fact, context_mode, memory_request, retract_joke
 
 
@@ -98,6 +101,8 @@ class ConversationMemory:
                 user_id TEXT PRIMARY KEY, channel_id TEXT NOT NULL)""")
             conn.execute("""CREATE TABLE IF NOT EXISTS morning_deliveries (
                 user_id TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY(user_id,day))""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS public_morning_deliveries (
+                channel_id TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY(channel_id,day))""")
             conn.execute("""CREATE TABLE IF NOT EXISTS christmas_deliveries (
                 channel_id TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY(channel_id,day))""")
             conn.execute("""CREATE TABLE IF NOT EXISTS learning_feedback (
@@ -160,6 +165,11 @@ class ConversationMemory:
                 WHERE NOT EXISTS (SELECT 1 FROM morning_deliveries d WHERE d.user_id=s.user_id AND d.day=?)
                 AND NOT EXISTS (SELECT 1 FROM memory_choices c WHERE c.channel_id=s.channel_id AND c.user_id=s.user_id AND c.enabled=0)
                 ORDER BY s.user_id LIMIT ?""",(day,limit)).fetchall()
+
+    def claim_public_morning(self, channel_id, day):
+        with closing(self._connect()) as conn, conn:
+            return bool(conn.execute("INSERT OR IGNORE INTO public_morning_deliveries VALUES (?,?)",
+                                     (str(channel_id),day)).rowcount)
 
     def claim_christmas(self,channel_id,day):
         """Persist the claim before sending so a restart cannot double-ping everyone."""
@@ -266,10 +276,18 @@ class ConversationMemory:
             row=conn.execute("SELECT id,user_message FROM conversation_turns WHERE channel_id=? AND user_id=? ORDER BY id DESC LIMIT 1",scope).fetchone()
             if not row:
                 return False
-            fact=extract_fact(row[1])
+            entry = parse_line(row[1])
+            fact=extract_fact(row[1]) or ((entry.field, entry.value) if entry and not entry.note else None)
             if fact:
                 conn.execute("DELETE FROM personal_facts WHERE channel_id=? AND user_id=? AND field=? AND value=?",(*scope,*fact))
                 conn.execute("INSERT OR IGNORE INTO memory_recovery_exclusions VALUES (?,?,?)",(*scope,fact[0]))
+            if not fact and explicit_save(row[1]):
+                source = fallback_source(REMEMBER_PREFIX.sub("",clean(row[1]),count=1))
+                if source:
+                    candidates = conn.execute("SELECT field FROM personal_facts WHERE channel_id=? AND user_id=? AND field LIKE 'custom:%' AND value=?",(*scope,source)).fetchall()
+                    for (field,) in candidates:
+                        conn.execute("DELETE FROM personal_facts WHERE channel_id=? AND user_id=? AND field=? AND value=?",(*scope,field,source))
+                        conn.execute("INSERT OR IGNORE INTO memory_recovery_exclusions VALUES (?,?,?)",(*scope,field))
             conn.execute("DELETE FROM learning_feedback WHERE turn_id=?",(row[0],))
             conn.execute("DELETE FROM conversation_turns WHERE id=?",(row[0],))
             return True
@@ -503,6 +521,9 @@ class ConversationMemory:
             conn.execute("BEGIN IMMEDIATE")
             if not self._consented(conn, scope):
                 return False
+            if field.startswith(CUSTOM_PREFIX) and not conn.execute("SELECT 1 FROM personal_facts WHERE channel_id=? AND user_id=? AND field=?", (*scope,field)).fetchone():
+                if conn.execute("SELECT COUNT(*) FROM personal_facts WHERE channel_id=? AND user_id=? AND field LIKE 'custom:%'",scope).fetchone()[0] >= MAX_CUSTOM_FIELDS:
+                    raise ValueError("Custom memory limit reached. Delete an old memory first.")
             conn.execute("""INSERT INTO personal_facts VALUES (?,?,?,?)
                 ON CONFLICT(channel_id,user_id,field) DO UPDATE SET value=excluded.value""",
                 (*scope, field, value))
@@ -566,6 +587,9 @@ class ConversationMemory:
                             ON CONFLICT(channel_id,user_id,topic) DO UPDATE SET detail=excluded.detail,updated_at=excluded.updated_at""",
                             (*scope,field,value,int(time.time())))
                     else:
+                        if field.startswith(CUSTOM_PREFIX) and not existing and conn.execute("SELECT COUNT(*) FROM personal_facts WHERE channel_id=? AND user_id=? AND field LIKE 'custom:%'",scope).fetchone()[0] >= MAX_CUSTOM_FIELDS:
+                            conflicts += 1
+                            continue
                         conn.execute("""INSERT INTO personal_facts VALUES (?,?,?,?)
                             ON CONFLICT(channel_id,user_id,field) DO UPDATE SET value=excluded.value""",(*scope,field,value))
                     if conn.execute(f"SELECT {valcol} FROM {table} WHERE channel_id=? AND user_id=? AND {column}=?",(*scope,field)).fetchone() != (value,):
@@ -602,7 +626,7 @@ class ConversationMemory:
         return list(recovered.values())
 
     def forget_fact(self, key, field):
-        if field not in FIELDS:
+        if field not in FIELDS and not (field.startswith(CUSTOM_PREFIX) and valid_label(field[len(CUSTOM_PREFIX):])):
             raise ValueError("Unknown profile field.")
         with closing(self._connect()) as conn, conn:
             conn.execute("INSERT OR IGNORE INTO memory_recovery_exclusions VALUES (?,?,?)", (*map(str,key),field))

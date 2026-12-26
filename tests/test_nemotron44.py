@@ -9,7 +9,7 @@ class NemotronTests(unittest.IsolatedAsyncioTestCase):
     def test_profile_defaults_and_overrides(self):
         with patch.dict("os.environ", {}, clear=True):
             settings = InferenceSettings.from_env("nemotron-3.5-bolt:e2b")
-            self.assertEqual((settings.context, settings.keep_alive, settings.threads, settings.gpu_layers), (2048, "-1", 4, 0))
+            self.assertEqual((settings.context, settings.keep_alive, settings.threads, settings.gpu_layers), (4096, "-1", 4, 0))
             self.assertEqual(InferenceSettings.from_env("llama3.2:3b").keep_alive, "30m")
         with patch.dict("os.environ", {"OLLAMA_KEEP_ALIVE": "5m", "OLLAMA_NUM_CTX":"3072"}):
             settings = InferenceSettings.from_env("nemotron-3.5-bolt:e2b")

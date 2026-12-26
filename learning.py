@@ -2,6 +2,7 @@
 import re
 from dataclasses import dataclass
 from adaptive import safe_memory
+from semantic_memory import parse_custom, match_field, custom_field
 from personality import FIELDS, REMEMBER_PREFIX, context_mode, extract_fact, memory_request, valid_fact
 
 MAX_FILE_BYTES = 32768
@@ -69,9 +70,16 @@ def parse_line(line):
         fact = extract_fact(line)
         if fact and safe_value(fact[1]):
             return Entry(*fact)
+        if SAVE.match(clean(line)):
+            generic = parse_custom(text)
+            if generic:
+                field, value = generic
+                return Entry(match_field(field.removeprefix("custom:"), FIELDS) or field, value)
         label = re.fullmatch(r"([a-zA-Z_ ]{1,60})\s*[:=]\s*(.+)", text)
         if label:
             field = LABELS.get(" ".join(label[1].replace("_", " ").casefold().split()))
+            if not field and SAVE.match(clean(line)):
+                field = match_field(label[1], FIELDS) or custom_field(label[1])
             if field and safe_value(label[2]):
                 return Entry(field, valid_fact(field, label[2]))
     except ValueError:

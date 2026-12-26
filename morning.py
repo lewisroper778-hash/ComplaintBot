@@ -57,3 +57,69 @@ def greeting(user, day, profile):
         wish += " " + matches[offset % len(matches)]
     weekend = " Enjoy your weekend if you're off!" if date.weekday() >= 5 else ""
     return title + " " + wish + weekend + " ☀️"
+
+
+# Public server greetings are independent of the existing opt-in private DMs
+# and the annual Christmas video. A full cycle contains 768 unique greetings.
+_PUBLIC_OPENERS = (
+    "Good morning, everyone!", "Morning, you lovely lot!", "Rise and shine, gang!",
+    "Happy morning, folks!", "Morning, sleepyheads!", "A very good morning to you all!",
+    "Morning, legends!", "Hello from the land of the kettle!", "Good morning, team!",
+    "Morning, squad!", "Wakey wakey, Discord!", "Morning, all you absolute stars!",
+    "Hello, lovely people!", "Morning, wonderful humans!", "Good morning, crew!",
+    "Here's to a fresh morning, everyone!", "Morning, gamers!", "Good morning, mates!",
+    "Hello and good morning, gang!", "Morning, sunshine brigade!", "Good morning, lounge!",
+    "Morning, early birds and late risers!", "Morning, fellow chaos enthusiasts!", "Happy new day, everyone!",
+)
+_PUBLIC_WISHES = (
+    "Hope your day is kind to you, whatever you've got planned.",
+    "May your tea be hot and your Wi-Fi be reliable.",
+    "Here's to clear skies and smooth landings.",
+    "Take things at your own pace; you've got this.",
+    "Hope something genuinely lovely happens today.",
+    "May your to-do list shrink and your snacks multiply.",
+    "If you're working, hope the shift flies by.",
+    "If you're off today, enjoy the peace and quiet.",
+    "Here's hoping matchmaking sends you something other than chaos.",
+    "May the kettle never run dry and your day go smoothly.",
+    "Hope you get time for something that makes you smile.",
+    "Small wins count just as much as the big ones.",
+    "Whatever today brings, look after yourselves.",
+    "Here's to good company and a nice bit of luck.",
+    "May your alarm have been the worst part of your day.",
+    "Hope the traffic behaves and the clouds clear.",
+    "Wishing you a peaceful, productive, or delightfully lazy day.",
+    "May all your flights be on time and your landings be smooth.",
+    "Let's make today a good one, one cuppa at a time.",
+    "Hope your breakfast is better than a soggy piece of toast.",
+    "May your playlist be full of absolute tunes.",
+    "If yesterday was rough, here's to a fresh start.",
+    "Today's a new adventure, even if it only involves the sofa.",
+    "Hope you find a moment to breathe and enjoy the little things.",
+    "May your games save properly and your updates finish quickly.",
+    "Here's to fewer surprises and more good news.",
+    "Hope you have the energy for what matters to you.",
+    "Make someone smile if you can, including yourself.",
+    "May your coffee be strong and your plans pleasantly simple.",
+    "Hope your day comes with at least one good laugh.",
+    "Take care of each other and enjoy whatever the day brings.",
+    "Whatever you're doing, I hope it goes brilliantly.",
+)
+
+def public_morning_date(now=None, clock="09:00"):
+    """UK wall-clock scheduling, one-hour catch-up; never on Christmas Day."""
+    if not re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d", clock):
+        return None
+    now = datetime.now(UK) if now is None else now.astimezone(UK)
+    if (now.month, now.day) == (12, 25):
+        return None
+    h, m = map(int, clock.split(":"))
+    minutes = now.hour * 60 + now.minute
+    return now.date().isoformat() if h*60+m <= minutes < min(1440,h*60+m+60) else None
+
+def public_greeting(day, channel_id):
+    """A coprime stride visits every combination before repeating; stable across restart."""
+    size = len(_PUBLIC_OPENERS)*len(_PUBLIC_WISHES)
+    offset = int(hashlib.sha256(str(channel_id).encode()).hexdigest()[:12],16)
+    index = (datetime.fromisoformat(day).date().toordinal()*29+offset)%size
+    return _PUBLIC_OPENERS[index%len(_PUBLIC_OPENERS)]+" "+_PUBLIC_WISHES[index//len(_PUBLIC_OPENERS)]+" ☀️"

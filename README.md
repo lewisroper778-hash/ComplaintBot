@@ -55,25 +55,34 @@ Annual greeting: on 25 December at 09:00 UK time (a check every 15 seconds, catc
 - Video analysis samples five bounded candidate frames, picks three for cloud visual analysis, and does not listen to audio or claim a full-video review. Media prompts treat images/text as untrusted; misleading claims can be flagged but require independent source research to verify. Cloud privacy restrictions remain unchanged.
 - Release verification: run `python -m unittest discover -s tests -v` and Docker container regression tests. On the NAS, keep the existing /data mount, use a staging bot/token if testing before cutover, run /cloudtest with synthetic data, test public images and uploaded clips with authorised contents, and check memory headroom/ollama ps before enabling optional speech/local vision.
 
-## Current Nemotron Q8 configuration
+## Current Nemotron configuration (5.4.3 candidate)
 
-The current default for Dave is `nemotron-3.5-bolt:e2b-q8_0` (5.0 GB model file). It is a higher-precision E2B build, not a guaranteed intelligence or performance improvement. Runtime RAM may exceed the 6 GiB Ollama container budget; test under load before deployment.
+The faster previous local model, `nemotron-3.5-bolt:e2b`, is the default again.
+The optional higher-precision `nemotron-3.5-bolt:e2b-q8_0` remains supported.
+Existing explicit environment variables take precedence. The default 4,096-token context
+is retained for conversational memory; four CPU threads are selected for standard E2B.
 
-On TrueNAS, pull the model in the Ollama container first and set these environment variables in the **ComplaintBot** app:
+After release approval, ensure the chosen model is installed in the Ollama app,
+then set these values in ComplaintBot:
 
 ```dotenv
-OLLAMA_MODEL=nemotron-3.5-bolt:e2b-q8_0
+OLLAMA_MODEL=nemotron-3.5-bolt:e2b
 OLLAMA_NUM_CTX=4096
 OLLAMA_KEEP_ALIVE=-1
 OLLAMA_PRELOAD=true
 OLLAMA_CONCURRENCY=1
 OLLAMA_GPU_LAYERS=0
-OLLAMA_NUM_THREADS=6
+OLLAMA_NUM_THREADS=4
 ```
 
-Explicit old environment variables still override the code defaults. On the **Ollama** app set `OLLAMA_NUM_PARALLEL=1` and `OLLAMA_MAX_LOADED_MODELS=1`; set its memory limit to 6 GiB only if the host has sufficient headroom. With indefinite keep-alive and preload enabled, Dave checks Ollama every two minutes and reloads the model if no runner is loaded. It avoids evicting other models during those checks and never downloads models automatically.
+Do not remove the existing `/data` mount or SQLite database. Keep one Ollama
+loaded model and one parallel request. Verify memory headroom and measured response
+times on your own server; a lower 2,048-token context remains an explicit option
+but can reduce longer conversation quality. Existing Q8 settings override the new
+defaults until changed in TrueNAS.
 
-Keep the existing `/data` mount and SQLite database unchanged. Check `ollama ps`, `docker stats` and response time after switching. If the new model is too slow or exceeds the RAM allowance, set `OLLAMA_MODEL=nemotron-3.5-bolt:e2b` and optionally reduce `OLLAMA_NUM_CTX=2048` and `OLLAMA_NUM_THREADS=4`. Older release notes below describe historical defaults.
+See [5.4.3 release notes and upgrade checklist](DAVE543.md).
+
 
 # ComplaintBot
 

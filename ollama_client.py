@@ -10,7 +10,8 @@ from reply_format import finish_generation, repeated_tail, join_continuation, LE
 
 log = logging.getLogger(__name__)
 
-DEFAULT_MODEL = "nemotron-3.5-bolt:e2b-q8_0"
+DEFAULT_MODEL = "nemotron-3.5-bolt:e2b"
+Q8_MODEL = "nemotron-3.5-bolt:e2b-q8_0"
 
 
 @dataclass(frozen=True)
@@ -43,10 +44,10 @@ class InferenceSettings:
     @classmethod
     def from_env(cls, model=""):
         nemotron = model_family(model) == "nemotron-3.5-bolt"
-        q8 = model.strip().casefold() == DEFAULT_MODEL
+        q8 = model.strip().casefold() == Q8_MODEL
         return cls(
             timeout=int(os.getenv("OLLAMA_TIMEOUT_SECONDS", "300")),
-            context=int(os.getenv("OLLAMA_NUM_CTX", "2048" if nemotron and not q8 else "4096")),
+            context=int(os.getenv("OLLAMA_NUM_CTX", "4096")),
             keep_alive=os.getenv("OLLAMA_KEEP_ALIVE", "-1" if nemotron else "30m"),
             concurrency=int(os.getenv("OLLAMA_CONCURRENCY", "1")),
             queue_size=int(os.getenv("OLLAMA_QUEUE_SIZE", "2")),
