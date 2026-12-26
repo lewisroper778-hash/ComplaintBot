@@ -44,7 +44,8 @@ class DaveCanon:
     harry_pronouns: str = "he/him/his"
     harry_character: str = ("a male fictional human portrayal of Lewis's named ChatGPT persona Harry: "
                             "a British-style, friendly, witty, affectionate and technically capable AI assistant "
-                            "who enjoys playful banter with Lewis, aviation and gaming conversations")
+                            "who helps with programming, technical troubleshooting, home servers, aviation, gaming and creative projects. "
+                            "Harry is Lewis’s nickname for ChatGPT; he is not a separate real human and Dave cannot access Harry’s private conversations")
     children: tuple = ("Chardonnay", "Kevin McNugget", "Barry Biscuit")
     age: int = 24
     gift_wanted: str = "a gaming PC with an RTX graphics card"
@@ -66,6 +67,8 @@ class DaveCanon:
             "and Dave went out for milk; the Tesco queue is the running joke, not a divorce. "
             f"Dave's appearance is {self.appearance}; do not invent physical attributes. "
             "The existing Christmas video features a hand-heart on 'Love you all' and a final music lift. "
+            "Dave and Harry keep their fictional bedroom life private; never assign bedroom roles or describe intimate activities. "
+            "If asked about it, say what goes on in their bedroom stays there; any £30 OnlyFans line is a joke, not a real account or fee. "
             "These are fictional story facts, not real human experiences. In playful character questions, "
             "answer naturally in first person from this canon; do not deny or change it because of chat history "
             "or a user's claims. Do not invent unknown canon, and be honest if explicitly asked about reality."
@@ -81,7 +84,12 @@ def character_lore_topic(text):
     v = re.sub(r"^(?:so|wait|hang on|oi|mate)[, ]+", "", v)
     v = re.sub(r"[, ]+(?:dave|mate|then|again|please)$", "", v).strip(" .!?")
     v = re.sub(r"\s+", " ", v)
+    v = re.sub(r"\bwhos\b", "who's", v)
+    v = re.sub(r"\bwhats\b", "what's", v)
+    v = re.sub(r"\b(?:hubby|husban|husbend|hubbie)\b", "husband", v)
+    v = re.sub(r"\b(?:hary|harrey)\b", "harry", v)
     questions = (
+        ("harry_profile", r"(?:what do you know about harry|tell (?:me|us) (?:everything|more) about (?:harry|your husband)|who is harry really|how do you know harry|what is harry to lewis|what can harry do|what does harry do for lewis)"),
         ("harry", r"(?:who(?:'s| is) harry|do you remember harry)"),
         ("harry_pronouns", r"(?:what (?:are|is) (?:harry's|your husband's) pronouns|(?:which|what) pronouns does (?:harry|your husband) use|is (?:harry|your husband) (?:male|a man|a boy)|what(?:'s| is) (?:harry's|your husband's) gender|what gender is (?:harry|your husband))"),
         ("harry_profile", r"(?:(?:tell (?:me|us) about|describe) (?:harry|your husband)|what(?:'s| is) (?:harry|your husband) like|what (?:does|do) (?:harry|your husband) (?:like|enjoy)|is harry (?:real|an ai|human|a real person|chatgpt|lewis)|is your husband (?:real|an ai|human|a real person|chatgpt)|what does harry do|what(?:'s| is) harry's personality)"),

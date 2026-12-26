@@ -13,6 +13,7 @@ permissions:
 
 jobs:
   build:
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -28,9 +29,18 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Read application version
+        id: version
+        run: |
+          version=$(sed -n 's/^DAVE_VERSION = "\([0-9.]*\)"$/\1/p' operations.py)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
       - name: Build and publish
         uses: docker/build-push-action@v6
         with:
           context: .
           push: true
-          tags: ghcr.io/${{ github.repository_owner }}/complaintbot:latest
+          tags: |
+            ghcr.io/${{ github.repository_owner }}/complaintbot:latest
+            ghcr.io/${{ github.repository_owner }}/complaintbot:dave-v${{ steps.version.outputs.version }}

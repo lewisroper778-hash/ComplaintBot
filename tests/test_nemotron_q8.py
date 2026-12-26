@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from ollama_client import DEFAULT_MODEL, InferenceError, InferenceSettings, OllamaClient
+from ollama_client import DEFAULT_MODEL, Q8_MODEL, InferenceError, InferenceSettings, OllamaClient
 from test_ollama_client import Response, Session
 
 
@@ -18,13 +18,13 @@ class ResidencySession(Session):
 
 class NemotronQ8(unittest.IsolatedAsyncioTestCase):
     def test_defaults_and_explicit_fallback(self):
-        self.assertEqual(DEFAULT_MODEL, "nemotron-3.5-bolt:e2b-q8_0")
+        self.assertEqual(DEFAULT_MODEL, "nemotron-3.5-bolt:e2b")
         with patch.dict("os.environ", {}, clear=True):
-            q8 = InferenceSettings.from_env(DEFAULT_MODEL)
-            old = InferenceSettings.from_env("nemotron-3.5-bolt:e2b")
+            q8 = InferenceSettings.from_env(Q8_MODEL)
+            old = InferenceSettings.from_env(DEFAULT_MODEL)
         self.assertEqual((q8.context, q8.threads, q8.keep_alive_api,
                           q8.concurrency, q8.gpu_layers), (4096, 6, -1, 1, 0))
-        self.assertEqual((old.context, old.threads), (2048, 4))
+        self.assertEqual((old.context, old.threads), (4096, 4))
         with patch.dict("os.environ", {"OLLAMA_NUM_CTX": "2048",
                                       "OLLAMA_NUM_THREADS": "4",
                                       "OLLAMA_KEEP_ALIVE": "5m"}, clear=True):

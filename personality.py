@@ -59,7 +59,7 @@ def _plain(text):
 # Keep explicit-save routing and fact extraction in agreement. Accept ordinary
 # chat punctuation (including typographic dashes) after 'remember this/that'.
 REMEMBER_PREFIX = re.compile(
-    r"^(?:(?:can|could|would) you )?(?:please )?remember"
+    r"^(?:(?:can|could|would) you )?(?:please )?(?:remember|remeber|rember|remmeber|remebmer|rememberr)"
     r"(?:[ \t]+(?:this|that)\b)?(?:[ \t,:–—-]+|$)", re.I)
 
 def self_roast_requested(text):
@@ -115,6 +115,11 @@ class PersonalitySettings:
 
 
 def valid_fact(field, value):
+    from semantic_memory import CUSTOM_PREFIX, valid_label, safe_custom_value
+    if isinstance(field, str) and field.startswith(CUSTOM_PREFIX):
+        if not valid_label(field[len(CUSTOM_PREFIX):]) or not safe_custom_value(value):
+            raise ValueError("Use a short, non-sensitive personal memory.")
+        return value
     if field not in FIELDS or not isinstance(value, str):
         raise ValueError("Choose a supported profile field.")
     value = " ".join(value.split()).strip()
@@ -263,6 +268,8 @@ def extract_fact(text):
     text = re.sub(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave[,!: ]+\s*", "", text.strip(), flags=re.I)
     text = re.sub(r"^(?:actually[, ]+|correction[:, ]+)", "", text, flags=re.I)
     text = REMEMBER_PREFIX.sub("", text, count=1).rstrip(".!")
+    from semantic_memory import correct_prefix_typo
+    text = correct_prefix_typo(text)
     if ("?" in text or _SERIOUS.search(text) or len(text) > 160
             or context_mode(text) != "ordinary" or re.search(r"\b(?:lol|lmao|rofl|haha+)\s*$|[😂🤣]", text, re.I)):
         return None

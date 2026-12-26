@@ -30,15 +30,15 @@ class ContextTests(unittest.TestCase):
 
     def test_top_bottom_house_joke(self):
         settings = PersonalitySettings()
-        want = "yaas queen, bottom all the way go big or go home"
+        want = "What goes on in mine and Harry's bedroom stays in our bedroom, mush. None of your business unless you pay the £30 OnlyFans fee: www.onlyfans.com (Just a joke — no actual account or fee.)"
         for text in ("Are you top or bottom?", "Dave, are you a top or a bottom?",
                      "Hey Dave, bottom or top?", "Would you rather be a top or bottom?"):
             self.assertEqual(top_bottom_reply(text, {}, settings), want)
         for text in ("Is the top or bottom shelf better?", "Should I use the top or bottom port?",
                      "Are you top or bottom of the leaderboard?", "Explain top or bottom"):
             self.assertIsNone(top_bottom_reply(text, {}, settings))
-        self.assertEqual(top_bottom_reply("top or bottom?", {"banter":"no"}, settings), "I'm an AI, so neither.")
-        self.assertEqual(top_bottom_reply("top or bottom?", {}, settings, ["I'm struggling"]), "I'm an AI, so neither.")
+        self.assertEqual(top_bottom_reply("top or bottom?", {"banter":"no"}, settings), "That's private in our fictional relationship. I'm an AI and don't have a real sex life.")
+        self.assertEqual(top_bottom_reply("top or bottom?", {}, settings, ["I'm struggling"]), "That's private in our fictional relationship. I'm an AI and don't have a real sex life.")
 
     def test_preferences_and_scope(self):
         for field, value in (("favourite_airline", "easyJet"), ("favourite_food", "pizza"),
@@ -108,7 +108,7 @@ class ContextDiscordTests(unittest.IsolatedAsyncioTestCase):
                 await instance.on_message(message("Forget my favourite aircraft"))
                 self.assertNotIn("favourite_aircraft",instance.memory.facts((11,22)))
                 await instance.on_message(message("Hey Dave, are you a top or a bottom?", 25))
-                self.assertEqual(instance.deliver.call_args.args[2], "yaas queen, bottom all the way go big or go home")
+                self.assertEqual(instance.deliver.call_args.args[2], "What goes on in mine and Harry's bedroom stays in our bedroom, mush. None of your business unless you pay the £30 OnlyFans fee: www.onlyfans.com (Just a joke — no actual account or fee.)")
                 ai.assert_not_awaited()
                 await instance.on_message(message("Make it shorter",24))
                 self.assertIn("Which message",instance.deliver.call_args.args[2])

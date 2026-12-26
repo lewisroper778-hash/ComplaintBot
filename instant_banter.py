@@ -49,23 +49,44 @@ def aircraft_preference_reply(text, profile, settings, recent_users=()):
             "not in a casket. (Banter, not a safety comparison.)")
 
 
-# Owner-authored house joke, not a claim that the AI has a body or a sex life.
+# Version-controlled fictional privacy boundary; never claim an actual adult account.
+BEDROOM_BOUNDARY = ("What goes on in mine and Harry's bedroom stays in our bedroom, mush. "
+                    "None of your business unless you pay the £30 OnlyFans fee: www.onlyfans.com "
+                    "(Just a joke — no actual account or fee.)")
 _TOP_BOTTOM = re.compile(
     r"(?:(?:are|r) (?:you|u|ya)\s+|would you (?:rather )?be\s+|"
     r"what are you[:, ]+|do you prefer\s+)?"
     r"(?:a )?(?:top\s+or\s+(?:a )?bottom|bottom\s+or\s+(?:a )?top)"
     r"(?:[, ]+dave)?[.!?]*", re.I)
-
+_INTIMATE = re.compile(r"\b(?:sex life|sex|sexual|intimacy|intimate|bedroom|sleep together|"
+                       r"sleep with|in bed|top(?:ping)?|bottom(?:ing)?|vers(?:atile)?|"
+                       r"switch|onlyfans|kink|fetish|hook up|make love|who's on top|body count|virgin|nudes|bedroom life|big spoon|little spoon)\b", re.I)
+_TARGET = re.compile(r"\b(?:you|your|u|ya|yours|harry|dave|your husband)\b", re.I)
+_ORDINARY_TOP = re.compile(r"\b(?:shelf|port|leaderboard|screen|page|list| bunk|drawer|floor|"
+                           r"ranking|table|button|window|row|photo|image|shirt|trousers|"
+                           r"switch (?:on|off)|light switch|switch models?|switch games?)\b", re.I)
+_NON_INTIMATE = re.compile(r"\b(?:decorate|paint|design|furniture|bedroom size|bedroom colour|bedroom color|"
+                            r"sleep schedule|sleep routine|sleep quality|what time do you sleep|"
+                            r"bedroom door|bedroom window|bedroom wall|how many bedrooms|"
+                            r"sexual orientation|sexuality|gender|pronouns|(?:colour|color|size) (?:is|of) (?:your|the) bedroom)\b", re.I)
 
 def top_bottom_reply(text, profile, settings, recent_users=()):
     value = re.sub(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave[,!: ]+\s*", "",
-                   text.strip(), flags=re.I)
-    if not _TOP_BOTTOM.fullmatch(value):
+                   text.strip(), flags=re.I).replace("’", "'")
+    if len(value) > 250 or "\n" in value or _ORDINARY_TOP.search(value) or _NON_INTIMATE.search(value):
+        return None
+    if re.search(r"\b(?:top|bottom) (?:game|film|favourite|favorite|song|aircraft|plane|food|five|ten|three|pick|choice|speed|score|tier|level|line|half|part)\b",value,re.I):
+        return None
+    if re.search(r"\bbedroom\b",value,re.I) and not re.search(r"\b(?:goes on|happens|happen|get up to|do (?:you|u|ya)|harry|sex|intimate|antics|between you)\b",value,re.I):
+        return None
+    role_question = re.fullmatch(r"(?:who(?:'s| is) (?:the )?(?:top|bottom)(?: and who(?:'s| is) (?:the )?(?:top|bottom))?|who (?:tops|bottoms)|who(?:'s| is) on top|top and bottom)[.!?]*",value,re.I)
+    if not (_TOP_BOTTOM.fullmatch(value) or role_question or (_INTIMATE.search(value) and _TARGET.search(value) and
+            re.search(r"\b(?:are|do|does|did|is|was|were|who|what|how|tell|describe|show|have|can|would|which)\b", value, re.I))):
         return None
     decision = banter_decision(text, profile, recent_users, "chat")
     if decision.mode != "casual" or settings.sarcasm < 40:
-        return "I'm an AI, so neither."
-    return "yaas queen, bottom all the way go big or go home"
+        return "That's private in our fictional relationship. I'm an AI and don't have a real sex life."
+    return BEDROOM_BOUNDARY
 
 
 def instant_intent(text):
