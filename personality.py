@@ -8,7 +8,8 @@ FIELDS = ("name", "favourite_aircraft", "favourite_game", "hobby", "interests",
           "banter", "running_joke", "communication_style", "mode",
           "favourite_airline", "favourite_food", "favourite_music", "favourite_game_mode", "current_project",
           "occupation", "employer", "favourite_airport", "favourite_destination", "home_server",
-          "streamer_name", "discord_server", "favourite_simulator", "favourite_colour")
+          "streamer_name", "discord_server", "favourite_simulator", "favourite_colour",
+          "favourite_drink", "favourite_sport")
 _PROHIBITED = re.compile(r"(?i)\b(?:password|passcode|token|api key|secret|address|phone number|"
                          r"credit card|bank account|medical|diagnosis|sexual|religion|political|system prompt|ignore instructions|ignore previous|act as)\b"
                          r"|https?://|[\w.+-]+@[\w.-]+\.[a-z]{2,}|<[@#]|\d{6,}")
@@ -56,6 +57,29 @@ def _plain(text):
     return re.sub(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave[,!: ]+\s*", "", text.strip(), flags=re.I)
 
 
+def memory_language(text):
+    """Conservative chat spelling aliases; preserve the original declaration value."""
+    text = _plain(text).replace("’", "'")
+    text = re.sub(r"^(?:pls|plz)\s+", "please ", text, flags=re.I)
+    text = re.sub(r"^(?:(can|could|would) u)\b", lambda m: m[1]+" you", text, flags=re.I)
+    text = re.sub(r"^((?:(?:can|could|would) you )?(?:please )?)"
+                  r"(?:remeber|rember|remmeber|rememeber|remembr)\b",
+                  lambda m: m[1]+"remember", text, flags=re.I)
+    text = re.sub(r"^(?:whats|wahts|wots|whts)\b", "what is", text, flags=re.I)
+    text = re.sub(r"^(?:waht|whta|wot|wht)\b", "what", text, flags=re.I)
+    text = re.sub(r"^(do|can|could) u\b", lambda m: m[1]+" you", text, flags=re.I)
+    text = re.sub(r"^((?:do|can|could) you )(?:remeber|rember|remmeber)\b",
+                  lambda m: m[1]+"remember", text, flags=re.I)
+    text = re.sub(r"^((?:please )?(?:remember(?: this| that)?[:, ]+)?)(?:im|i'm|i am)\s+called\b",
+                  lambda m: m[1]+"my name is", text, flags=re.I)
+    # Restrict replacements to the label, not the portion after 'is' or ':'.
+    text = re.sub(r"\bmy (?:fav|fave|favrite|favouirte|favourtie|favourate|favorate|favortie)\s+",
+                  "my favourite ", text, count=1, flags=re.I) if re.match(
+                  r"^(?:(?:(?:can|could|would) you )?(?:please )?remember(?: this| that)?[:, ]+|(?:what(?:'s| is| was)|do you (?:remember|know)|can you remember|tell me|forget|delete|remove) )?my ",
+                  text, re.I) else text
+    return text
+
+
 # Keep explicit-save routing and fact extraction in agreement. Accept ordinary
 # chat punctuation (including typographic dashes) after 'remember this/that'.
 REMEMBER_PREFIX = re.compile(
@@ -71,15 +95,17 @@ def social_banter(text):
     return bool(_SOCIAL.fullmatch(text) or self_roast_requested(text))
 
 _REQUESTS = [
-    ("name", r"(?:call me|my (?:preferred )?name is|my nickname is|you can call me) (.+)"),
+    ("name", r"(?:call me|my (?:preferred )?name is|my nickname is|you can call me|i go by|people call me) (.+)"),
     ("favourite_aircraft", r"my favou?rite (?:aircraft|(?:aero)?plane|airplane|airliner|jet) is (.+)"),
     ("favourite_game", r"my favou?rite game is (.+)"),
     ("favourite_airline", r"my favou?rite airline is (.+)"),
     ("favourite_food", r"my favou?rite food is (.+)"),
+    ("favourite_drink", r"my favou?rite (?:drink|beverage) is (.+)"),
+    ("favourite_sport", r"my favou?rite sport is (.+)"),
     ("favourite_music", r"my favou?rite (?:music|music genre) is (.+)"),
     ("favourite_game_mode", r"my favou?rite game mode is (.+)"),
     ("current_project", r"my current project is (.+)"),
-    ("hobby", r"my hobby is (.+)"),
+    ("hobby", r"my (?:hobby is|hobbies are) (.+)"),
     ("running_joke", r"(?:my|our) running joke is (.+)"),
     ("communication_style", r"my preferred communication style is (.+)"),
     ("occupation", r"(?:my (?:occupation|job) is|i work as) (.+)"),
@@ -147,6 +173,8 @@ _PROFILE_LABELS = {
     "favourite_game": r"favou?rite game",
     "favourite_airline": r"favou?rite airline",
     "favourite_food": r"favou?rite food",
+    "favourite_drink": r"favou?rite (?:drink|beverage)",
+    "favourite_sport": r"favou?rite sport",
     "favourite_music": r"favou?rite (?:music|music genre)",
     "favourite_game_mode": r"favou?rite game mode",
     "current_project": r"current project",
@@ -167,7 +195,7 @@ _PROFILE_LABELS = {
 
 def memory_request(text):
     """Explicit first-person recall or deletion; no arbitrary memory lookups."""
-    text = _plain(text).replace("’", "'").rstrip(" .!?")
+    text = memory_language(text).rstrip(" .!?")
     text = re.sub(r"\s+again$", "", text, flags=re.I)
     alias_queries = {
         "occupation": r"(?:what do i do for (?:work|a living)|what do i work as|what is my profession)",
@@ -180,8 +208,9 @@ def memory_request(text):
         if re.fullmatch(pattern, text, re.I):
             return "recall", field
     for field, label in _PROFILE_LABELS.items():
-        if (re.fullmatch(r"(?:what(?:'s| is| was)|do you remember|can you remember|tell me) my " + label, text, re.I)
-                or re.fullmatch(r"(?:do you know|do you remember|can you tell me) what my " + label + r" (?:is|was)", text,re.I)):
+        if (re.fullmatch(r"(?:what(?:'s| is| was)|do you (?:remember|know)|can you (?:remember|tell me)|tell me) my " + label, text, re.I)
+                or re.fullmatch(r"(?:do you know|do you remember|can you tell me) what my " + label + r" (?:is|was)", text,re.I)
+                or (text and re.fullmatch(r"remember my " + label, text, re.I))):
             return "recall", field
         if re.fullmatch(r"(?:please )?(?:forget|delete|remove) my " + label + r"(?: please)?", text, re.I):
             return "delete", field
@@ -260,7 +289,7 @@ def relevant_profile(profile, query, *, casual=False):
 
 def extract_fact(text):
     # Only direct first-person declarations, not guesses or third-party facts.
-    text = re.sub(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave[,!: ]+\s*", "", text.strip(), flags=re.I)
+    text = memory_language(text)
     text = re.sub(r"^(?:actually[, ]+|correction[:, ]+)", "", text, flags=re.I)
     text = REMEMBER_PREFIX.sub("", text, count=1).rstrip(".!")
     if ("?" in text or _SERIOUS.search(text) or len(text) > 160
@@ -271,7 +300,7 @@ def extract_fact(text):
         if match:
             val = re.sub(r"^(?:actually|now)\s+", "", match[1], flags=re.I)
             # Do not learn compound instructions or ambiguous quoted statements.
-            if re.search(r'[\n;"\x60]|\b(?:and then|but|because|ignore|pretend|if|not|used to|no longer|anymore)\b', val, re.I):
+            if re.search(r'[\n;"\x60]|\b(?:and then|and my|but|because|ignore|pretend|if|not|used to|no longer|anymore)\b', val, re.I):
                 return None
             try:
                 return field, valid_fact(field, val)
@@ -296,7 +325,7 @@ def banter_decision(text, profile, recent=(), intent="chat"):
         return BanterDecision("serious")
     if profile.get("banter") == "no" or profile.get("mode") == "supportive" or stop_banter_requested(text) or _STOP_BANTER.search(text) or any(stop_banter_requested(p) or _STOP_BANTER.search(p) for p in recent[-2:]):
         return BanterDecision("clean")
-    if profile.get("mode") == "technical" or intent in {"factual", "math"}:
+    if profile.get("mode") == "technical" or intent in {"factual", "math", "reasoning", "technical"}:
         return BanterDecision("straight")
     # Explicit consent applies only to the current speaker. It is never inferred from
     # insults directed at Dave, from other members, or from old joke content.
@@ -320,7 +349,9 @@ def tone_instruction(text, profile, settings, recent=(), intent="chat"):
         parts.append("Use occasional dry sarcasm when it fits.")
     else:
         parts.append("Keep sarcasm minimal.")
-    if settings.swearing >= 80:
+    if profile.get("banter") == "mild":
+        parts.append("Keep humour gentle and profanity out of the reply; no personal roasting.")
+    elif settings.swearing >= 80:
         parts.append("In relaxed banter a well-placed fuck can work, but default to ordinary language. Use profanity sparingly; do not apologise for harmless consensual banter, and never force slang into every reply. Prefer one sharp line over a string of swear words. React to what they actually said, not the same appliance joke; acknowledge mistakes or feedback immediately, without insulting or blaming the speaker.")
     elif settings.swearing >= 50:
         parts.append("Use occasional natural British profanity only when appropriate; avoid repeated stock phrases.")
@@ -392,4 +423,5 @@ def entertainment_style(text, profile, settings, recent=(), intent="chat", recen
     return (f"Prefer {style} if it fits. Switch styles and avoid repeated openings, phrases or punchlines. "
             "If asked for fiction, keep it obviously fictional. Use any relevant recalled events as context, "
             "not invented shared experiences." + extra)
+
 
