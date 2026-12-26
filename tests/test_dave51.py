@@ -98,7 +98,7 @@ class Operations51(unittest.IsolatedAsyncioTestCase):
             headers={"Authorization":"Basic "+base64.b64encode(("dave:"+"x"*32).encode()).decode()}
             result=await client.get("/health",headers=headers)
             self.assertEqual(result.status,200)
-            self.assertEqual((await result.json())["version"],"5.4.2")
+            self.assertEqual((await result.json())["version"],"5.5.0")
             self.assertEqual(result.headers["Cache-Control"],"no-store")
     async def test_minecraft_mock_status(self):
         async def handler(reader,writer):
@@ -149,4 +149,5 @@ class Bot51(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(m.spontaneous_enabled(k))
             m.set_profile(k,False)
             self.assertFalse(m.spontaneous_enabled(k))
+
 

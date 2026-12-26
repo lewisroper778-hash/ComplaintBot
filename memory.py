@@ -98,6 +98,8 @@ class ConversationMemory:
                 user_id TEXT PRIMARY KEY, channel_id TEXT NOT NULL)""")
             conn.execute("""CREATE TABLE IF NOT EXISTS morning_deliveries (
                 user_id TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY(user_id,day))""")
+            conn.execute("""CREATE TABLE IF NOT EXISTS channel_morning_deliveries (
+                channel_id TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY(channel_id,day))""")
             conn.execute("""CREATE TABLE IF NOT EXISTS christmas_deliveries (
                 channel_id TEXT NOT NULL, day TEXT NOT NULL, PRIMARY KEY(channel_id,day))""")
             conn.execute("""CREATE TABLE IF NOT EXISTS learning_feedback (
@@ -160,6 +162,14 @@ class ConversationMemory:
                 WHERE NOT EXISTS (SELECT 1 FROM morning_deliveries d WHERE d.user_id=s.user_id AND d.day=?)
                 AND NOT EXISTS (SELECT 1 FROM memory_choices c WHERE c.channel_id=s.channel_id AND c.user_id=s.user_id AND c.enabled=0)
                 ORDER BY s.user_id LIMIT ?""",(day,limit)).fetchall()
+
+    def claim_channel_morning(self, channel_id, day):
+        """At most one channel greeting per local calendar day, across restarts."""
+        with closing(self._connect()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("DELETE FROM channel_morning_deliveries WHERE day < date(?, '-30 days')", (day,))
+            return bool(conn.execute("INSERT OR IGNORE INTO channel_morning_deliveries VALUES (?,?)",
+                                     (str(channel_id), day)).rowcount)
 
     def claim_christmas(self,channel_id,day):
         """Persist the claim before sending so a restart cannot double-ping everyone."""
@@ -276,7 +286,7 @@ class ConversationMemory:
 
     def save_episode(self, key, topic, detail):
         topic, detail = episode_text(topic, detail)
-        if self.automatic and (not safe_memory(topic) or not safe_memory(detail)):
+        if self.automatic and (not safe_value(topic) or not safe_value(detail)):
             raise ValueError("Save only a non-sensitive event.")
         scope = tuple(map(str, key))
         with closing(self._connect()) as conn, conn:
@@ -290,7 +300,8 @@ class ConversationMemory:
             conn.execute("""INSERT INTO companion_episodes VALUES (?,?,?,?,?)
                 ON CONFLICT(channel_id,user_id,topic) DO UPDATE SET detail=excluded.detail,updated_at=excluded.updated_at""",
                 (*scope, topic.casefold(), detail, int(time.time())))
-            return True
+            return conn.execute("SELECT detail FROM companion_episodes WHERE channel_id=? AND user_id=? AND topic=?",
+                                (*scope, topic.casefold())).fetchone() == (detail,)
 
     def episodes(self, key):
         with closing(self._connect()) as conn:
@@ -301,6 +312,11 @@ class ConversationMemory:
                     AND c.user_id=e.user_id AND c.enabled=0) ORDER BY updated_at DESC, topic LIMIT 50""",
                 tuple(map(str, key))).fetchall()
         return [row for row in rows if not self.automatic or (safe_memory(row[0]) and safe_memory(row[1]))]
+
+    def exact_note(self, key, topic):
+        """Exact, consent-scoped saved-note lookup (not a model-generated guess)."""
+        return next((detail for title, detail, _ in self.episodes(key)
+                     if title == topic.strip().casefold()), None)
 
     def relevant_episodes(self, key, query):
         terms = set(re.findall(r"\w{3,}", query.casefold())) - {"what","about","remember","that","have","with","from","your","please","tell"}
@@ -315,7 +331,7 @@ class ConversationMemory:
                 (*map(str,key), topic.strip().casefold())).rowcount)
 
     def last_seen(self, key):
-        if self.automatic and self.opted_out(key):
+        if self.automatic and not self.profile_enabled(key):
             return None
         with closing(self._connect()) as conn:
             return conn.execute("SELECT MAX(strftime('%s',created_at)) FROM conversation_turns WHERE channel_id=? AND user_id=?",
@@ -496,7 +512,7 @@ class ConversationMemory:
 
     def remember(self, key, field, value):
         value = valid_fact(field, value)
-        if self.automatic and not safe_memory(value):
+        if self.automatic and not safe_value(value):
             raise ValueError("Only ordinary non-sensitive preferences can be saved.")
         scope = tuple(map(str, key))
         with closing(self._connect()) as conn, conn:
@@ -676,11 +692,16 @@ class ConversationMemory:
                          if retract_joke(row[1])}
         rows = [row[:3] for row in rows if row[0] not in retracted_ids and
                 (row[3]!="negative" or (row is rows[0] and followup(query)))]
+        def score(user):
+            lexical = len(terms & words(user))
+            semantic = similarity(query, user) if include_recent else 0
+            return lexical + (semantic if semantic >= .55 else 0)
+
         ranked = sorted(
-            ((len(terms & words(user)), row_id, user, reply)
+            ((score(user), row_id, user, reply)
              for row_id, user, reply in rows), reverse=True)
         chosen = [(row_id, user, reply) for score, row_id, user, reply in ranked
-                  if score > 0][:limit]
+                  if score >= .24][:limit]
         if rows and followup(query):
             # The most recent exchange wins pronoun/revision resolution, even
             # if older messages share more words. Other matches are optional.
@@ -761,7 +782,7 @@ class ConversationMemory:
         with closing(self._connect()) as conn, conn:
             if self.automatic:
                 conn.execute("BEGIN IMMEDIATE")
-                if conn.execute("SELECT 1 FROM memory_choices WHERE channel_id=? AND user_id=? AND enabled=0",tuple(map(str,key))).fetchone():
+                if not self._consented(conn, tuple(map(str,key))):
                     return
                 last=conn.execute("""SELECT user_message,assistant_message FROM conversation_turns
                     WHERE channel_id=? AND user_id=? ORDER BY id DESC LIMIT 1""",tuple(map(str,key))).fetchone()
@@ -800,4 +821,5 @@ class ConversationMemory:
                 DELETE FROM conversation_turns
                 WHERE channel_id = ? AND user_id = ?
             """, tuple(map(str, key))).rowcount
+
 
