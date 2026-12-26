@@ -41,9 +41,9 @@ class Memory520(unittest.TestCase):
         self.assertEqual(m.morning_candidates("2026-12-22"),[])
 
     def test_dst_and_variation(self):
-        self.assertIsNone(morning_date(datetime(2026,12,20,7,59,tzinfo=timezone.utc)))
-        self.assertEqual(morning_date(datetime(2026,12,20,8,tzinfo=timezone.utc)),"2026-12-20")
-        self.assertEqual(morning_date(datetime(2026,7,20,7,tzinfo=timezone.utc)),"2026-07-20")
+        self.assertIsNone(morning_date(datetime(2026,12,20,8,59,tzinfo=timezone.utc)))
+        self.assertEqual(morning_date(datetime(2026,12,20,9,tzinfo=timezone.utc)),"2026-12-20")
+        self.assertEqual(morning_date(datetime(2026,7,20,8,tzinfo=timezone.utc)),"2026-07-20")
         self.assertIsNone(morning_date(datetime(2026,7,20,11,tzinfo=timezone.utc)))
         p={"name":"Lew","favourite_aircraft":"Airbus A321","current_project":"secret private detail"}
         a=greeting(22,"2026-12-20",p);b=greeting(22,"2026-12-21",p)
@@ -114,4 +114,5 @@ class Discord520(unittest.IsolatedAsyncioTestCase):
                 await b.deliver_morning(k,"2026-12-20")
                 recipient.send.assert_awaited_once()
                 self.assertIn("stop morning greetings",recipient.send.call_args.args[0])
+
 
