@@ -1,3 +1,7 @@
+## Dave 5.5.0 (draft)
+
+[Memory, natural language, personality and daily 09:00 greetings — release notes](DAVE550.md). This version is for review before deployment.
+
 ## Free cloud specialist (OpenRouter)
 
 Set `OPENROUTER_API_KEY` in the ComplaintBot app environment (never commit the key). With a key, eligible standalone complex questions automatically use the pinned `nvidia/nemotron-3.5-super-vl:free` model; ordinary chat, memory, replies and personal requests remain local. Server entry terms must disclose eligible external cloud use; Dave does not repeat a per-channel notice. He sends only a screened current question, never the local prompt, profile, name, or history. Screening is deliberately conservative and cannot detect all personal data: do not include it in questions. NVIDIA may collect inputs, so do not send personal or confidential information.
@@ -395,3 +399,4 @@ See [Ollama chat API](https://docs.ollama.com/api/chat), [thinking controls](htt
 - If the bot cannot reach Ollama, test `http://YOUR_OLLAMA_HOST:YOUR_OLLAMA_PORT/api/tags` from the machine/container network where ComplaintBot runs.
 - If that address works on your PC but not inside the bot container, check TrueNAS app networking and firewall rules. Do not make Ollama publicly accessible to fix this.
 - If Discord commands do not appear, confirm the bot was invited with the `applications.commands` scope and check the container logs.
+
