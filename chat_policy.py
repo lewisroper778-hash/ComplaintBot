@@ -2,7 +2,7 @@
 import re
 from dataclasses import dataclass
 
-from personality import social_banter, context_mode
+from personality import social_banter, context_mode, memory_language
 from entertainment import game_request
 from instant_banter import instant_intent
 from brain import reasoning_task, referential_followup
@@ -73,7 +73,18 @@ def continuation(text):
     return bool(re.fullmatch(r"(?:please\s+)?(?:continue|carry on|go on|finish (?:your |the )?answer|keep going)(?:\s+please)?[.!?]*", text, re.I))
 
 
+def route_language(text):
+    """Interpret common chat shorthand only for intent routing."""
+    text = memory_language(text)
+    text = re.sub(r"^(?:what|wot) abt\b", "what about", text, flags=re.I)
+    text = re.sub(r"^(?:why tho|wyh tho|y tho|why though)[.!?]*$", "why?", text, flags=re.I)
+    text = re.sub(r"^(?:wbu|hbu|what about u)[.!?]*$", "what about you?", text, flags=re.I)
+    text = re.sub(r"^(?:pls|plz)\s+", "please ", text, flags=re.I)
+    return text
+
+
 def followup(text):
+    text = route_language(text)
     text = re.sub(r"^dave[,!: ]+\s*", "", text.strip(), flags=re.I)
     return bool(_FOLLOWUP.search(text) or _CORRECTION.search(text) or revision(text) or continuation(text) or referential_followup(text)
                 or re.search(r"^(?:(?:can|could|would) you )?(?:expand on (?:that|this|it)|show (?:me )?(?:the|your) working|explain (?:the )?(?:first|second|third|last|next) (?:part|point|step)|why did you say that|same (?:thing )?for (?:that|this|it)|what (?:if|about) (?:it|that|this) (?:was|were|had|is))\b", text, re.I)
@@ -86,6 +97,7 @@ def correction(text):
 
 
 def chat_policy(text):
+    text = route_language(text)
     text = re.sub(r"^dave[,!: ]+\s*", "", text.strip(), flags=re.I)
     # Route common chat typos without rewriting the original model input.
     text = re.sub(r"^(whats|waht|whta|wot|hwo|hw|wyh)\b",lambda m: {"whats":"what is","waht":"what","whta":"what","wot":"what","hwo":"how","hw":"how","wyh":"why"}[m[0].lower()],text,flags=re.I)
@@ -115,4 +127,5 @@ def chat_policy(text):
     if correction(text) or _FACTUAL.search(text) or _EXPLAIN.search(text):
         return ChatPolicy(0.1, 800 if _DETAIL.search(text) else 400, followup(text) or bool(re.search(r"\b(?:my|me|i|our)\b", text, re.I)), "factual")
     return ChatPolicy(0.68, 800 if _DETAIL.search(text) else (150 if len(text.split()) <= 12 else 300), True, "chat")
+
 
