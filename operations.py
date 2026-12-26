@@ -11,7 +11,7 @@ from contextlib import closing
 from aiohttp import web
 from adaptive import available_mib
 
-DAVE_VERSION = "5.4.2"
+DAVE_VERSION = "5.5.0"
 
 def backup_database(path, retain=3):
     path=Path(path)
@@ -156,4 +156,5 @@ async def minecraft_status(host,port=25565):
             writer.close()
             try:await writer.wait_closed()
             except OSError:pass
+
 
