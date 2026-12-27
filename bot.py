@@ -26,7 +26,7 @@ from brain import (DaveIdentity, CANON, character_lore_topic, local_reasoning, r
                    referential_followup, joke_request, quick_joke, selfie_requested, gift_photo_requested, wave_video_requested)
 from instant_banter import instant_intent, instant_reply, aircraft_preference_reply, top_bottom_reply
 from companion import utility, local_now, companion_instruction, natural_reminder, natural_episode
-from calculator import CalculationError, calculate_request, chat_calculation
+from calculator import CalculationError, calculate_request, chat_calculation, binary_to_text
 from reasoning_tools import passenger_manifest, inventory_question
 from chat_policy import SYSTEM_PROMPT, LLAMA_SYSTEM_PROMPT, chat_policy, correction, followup, revision, continuation
 from memory import ConversationMemory
@@ -754,6 +754,7 @@ class DodgyDaveBot(commands.Bot):
         self.cooldowns[user_key] = now
 
         original_content = content
+        binary_result = binary_to_text(original_content)
         content = content[:MAX_INPUT_CHARS]
 
         priority = bool(memory_choice or boundary_reply or stopping_mentions or phrase_choice or style_choice or review_choice or explicit_save(content) or memory_request(content) or recall_label(clean_memory_text(content)))
@@ -781,7 +782,7 @@ class DodgyDaveBot(commands.Bot):
 
             # Users see the privacy terms at entry; no unsolicited recording/memory notice.
             # A persisted opt-out is never overridden, and DAVE_AUTO_PROFILE=false still disables enrolment.
-            if memory_choice is None:
+            if memory_choice is None and binary_result is None:
                 await asyncio.to_thread(self.memory.enroll_under_terms,user_key)
             preview = None
             turn_started = time.monotonic()
@@ -854,6 +855,13 @@ class DodgyDaveBot(commands.Bot):
                 refusal = missile_refusal(original_content, getattr(message.author, "name", ""))
                 store_exchange = refusal is None
                 reply = refusal or (None if style_choice else boundary_reply)
+                # Encoded text is data, never instructions or a personal memory.
+                # Bypass model inference, reply decoration and memory storage.
+                if reply is None and binary_result is not None:
+                    await self.deliver(message,user_key,binary_result)
+                    self.monitor.record(user_key,"binary conversion","deterministic",time.monotonic()-turn_started)
+                    self.chat_replies += 1
+                    return
                 if reply is None and harry_cameo and memory_choice is None:
                     store_exchange = False
                     entries, skipped = tagged_entries(original_content)

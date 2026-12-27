@@ -194,3 +194,42 @@ def chat_calculation(text):
     except CalculationError as exc:
         return str(exc)
 
+
+
+_BINARY_REQUEST = re.compile(
+    r"^(?:(?:hey|hi|oi)\s+)?(?:dave[,!: ]+)?(?:please\s+)?(?:"
+    r"(?:convert|translate)\s+(?:this\s+)?binary\s+(?:in)?to\s+(?:plain\s+)?text"
+    r"|decode\s+(?:this\s+)?binary(?:\s+(?:in)?to\s+text)?|binary\s+(?:in)?to\s+text"
+    r")\b[\s:,.!?-]*", re.I
+)
+
+
+def binary_to_text(text):
+    """Literal UTF-8 byte decoding; matched bad requests never fall through to AI."""
+    match = _BINARY_REQUEST.match(text.strip())
+    if not match:
+        return None
+    payload = text.strip()[match.end():].strip()
+    if len(payload)>2000:
+        return "Binary input is too long. Send up to 2000 characters per request."
+    if payload.startswith("```") and payload.endswith("```"):
+        payload = re.sub(r"^```(?:binary|text)?\s*", "",payload[:-3],flags=re.I).strip()
+    elif payload.startswith("`") and payload.endswith("`"):
+        payload = payload[1:-1].strip()
+    groups = payload.split()
+    if not groups or any(not re.fullmatch(r"[01]+",g) for g in groups):
+        return "Send only binary digits, as eight-bit bytes separated by spaces or as one continuous bit string."
+    if len(groups)==1:
+        if len(groups[0])%8:
+            return "The binary must contain complete eight-bit bytes."
+        groups = [groups[0][i:i+8] for i in range(0,len(groups[0]),8)]
+    elif any(len(g)!=8 for g in groups):
+        return "Each separated binary group must contain exactly eight bits."
+    try:
+        decoded = bytes(int(g,2) for g in groups).decode("utf-8",errors="strict")
+    except UnicodeDecodeError:
+        return "Those bytes are not valid UTF-8 text. Check the original encoding."
+    # Display content as inert text. Preserve characters, except backticks and
+    # non-printable code points represented using explicit Unicode escapes.
+    literal = "".join(c if c.isprintable() and c!="`" else f"\\u{ord(c):04x}" if ord(c)<=0xffff else f"\\U{ord(c):08x}" for c in decoded)
+    return "Decoded UTF-8 (literal text, not a verified statement):\n```text\n"+literal+"\n```"
