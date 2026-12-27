@@ -4,7 +4,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from calculator import binary_to_text, hex_to_text
+from calculator import binary_to_text, hex_to_text, base64_to_text, text_to_base64
+import base64
 from memory import ConversationMemory
 
 def bits(s):
@@ -36,6 +37,20 @@ class BinaryTests(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(hex_to_text("What is hex?"))
         self.assertIsNone(hex_to_text("What colour is #ffffff?"))
 
+    def test_base64(self):
+        sample = "Café ✈"
+        enc = base64.b64encode(sample.encode()).decode()
+        self.assertIn(sample,base64_to_text("Dave, decode this Base64: "+enc))
+        self.assertIn(sample,base64_to_text("Can you convert base64 to text? "+enc.rstrip("=")))
+        self.assertIn("👋",base64_to_text("base64 to text: 8J-Riw"))
+        self.assertIn("not valid Base64",base64_to_text("base64 to text: SGVsbG8=="))
+        self.assertIn("not valid Base64",base64_to_text("base64 to text: ////_"))
+        self.assertIn("not valid Base64",base64_to_text("base64 to text: Zh=="))
+        self.assertIn("not valid UTF-8",base64_to_text("base64 to text: //8="))
+        self.assertIn(enc,text_to_base64("Dave, text to Base64: "+sample))
+        self.assertIn("IWhlbGxv",text_to_base64("encode this as base64: !hello"))
+        self.assertIsNone(base64_to_text("What is Base64?"))
+
     async def test_discord_bypass_memory_and_models(self):
         import bot
         @asynccontextmanager
@@ -64,6 +79,8 @@ class BinaryTests(unittest.IsolatedAsyncioTestCase):
                 for question, expected, route in (
                     ("hello would be much sorter than that Dave, what is " + bits(text) + " in text", text, "binary conversion"),
                     ("Can you convert hex to text? " + text.encode().hex(" "), text, "hex conversion"),
+                    ("Dave, decode this base64: " + base64.b64encode(text.encode()).decode(), text, "base64 decoding"),
+                    ("Dave, text to base64: " + text, base64.b64encode(text.encode()).decode(), "base64 encoding"),
                     ("I don't think so Dave", "Which question or part", "clarification"),
                 ):
                     message.content = question

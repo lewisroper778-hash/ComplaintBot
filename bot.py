@@ -26,7 +26,7 @@ from brain import (DaveIdentity, CANON, character_lore_topic, local_reasoning, r
                    referential_followup, joke_request, quick_joke, selfie_requested, gift_photo_requested, wave_video_requested)
 from instant_banter import instant_intent, instant_reply, aircraft_preference_reply, top_bottom_reply
 from companion import utility, local_now, companion_instruction, natural_reminder, natural_episode
-from calculator import CalculationError, calculate_request, chat_calculation, binary_to_text, hex_to_text, DECODED_TEXT_PREFIX
+from calculator import CalculationError, calculate_request, chat_calculation, binary_to_text, hex_to_text, base64_to_text, text_to_base64, DECODED_TEXT_PREFIX, BASE64_ENCODED_PREFIX
 from reasoning_tools import passenger_manifest, inventory_question
 from translation import translation_request, translate_local, TRANSLATION_PREFIX
 from chat_policy import SYSTEM_PROMPT, LLAMA_SYSTEM_PROMPT, chat_policy, correction, followup, revision, continuation
@@ -591,7 +591,7 @@ class DodgyDaveBot(commands.Bot):
             return ""
         if self.memory.automatic and not safe_turn(parent.content):
             return ""
-        if parent.channel.id != key[0] or parent.content.startswith((DECODED_TEXT_PREFIX, TRANSLATION_PREFIX)):
+        if parent.channel.id != key[0] or parent.content.startswith((DECODED_TEXT_PREFIX, BASE64_ENCODED_PREFIX, TRANSLATION_PREFIX)):
             return ""
         return reply_context(self.reply_owners.get(parent.id), parent.author.id,
                              self.user.id if self.user else None, key, parent.content)
@@ -720,7 +720,7 @@ class DodgyDaveBot(commands.Bot):
                     return
                 content = "Please look at this attachment."
         # Decoded data must not become AI reply context, even if quoted later.
-        if parent and self.user and parent.author.id == self.user.id and parent.content.startswith((DECODED_TEXT_PREFIX, TRANSLATION_PREFIX)):
+        if parent and self.user and parent.author.id == self.user.id and parent.content.startswith((DECODED_TEXT_PREFIX, BASE64_ENCODED_PREFIX, TRANSLATION_PREFIX)):
             parent = None
         user_key = (
             message.channel.id,
@@ -732,11 +732,17 @@ class DodgyDaveBot(commands.Bot):
 
         wait = COOLDOWN_SECONDS - (now - previous) if previous is not None else 0
 
-        binary_result = binary_to_text(content)
-        conversion_route = "binary conversion"
+        binary_result = text_to_base64(content)
+        conversion_route = "base64 encoding"
+        if binary_result is None:
+            binary_result = binary_to_text(content)
+            conversion_route = "binary conversion"
         if binary_result is None:
             binary_result = hex_to_text(content)
             conversion_route = "hex conversion"
+        if binary_result is None:
+            binary_result = base64_to_text(content)
+            conversion_route = "base64 decoding"
         translation = translation_request(content) if binary_result is None else None
         bare_disagreement = bool(re.fullmatch(r"(?:(?:hey|hi|oi)\s+)?(?:dave[,!: ]+)?i don['’]t think so(?:[, ]+dave)?[.!?]*", content, re.I))
         morning_choice = greeting_choice(content)

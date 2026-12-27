@@ -1,5 +1,7 @@
 """Small, deterministic arithmetic engine. No eval, imports or user code."""
 import ast
+import base64
+import binascii
 import operator
 import re
 from fractions import Fraction
@@ -200,16 +202,23 @@ def chat_calculation(text):
 # byte sequence and a clear "in text" suffix. Never infer from ordinary maths.
 _CONVERSION_START = r"(?:^|[,.!?]\s+|\b(?:dodgy\s+)?dave[,!: ]+)"
 _CONVERSION_VERB = r"(?:(?:hey|hi|oi)\s+)?(?:dave[,!: ]+)?(?:please\s+)?(?:(?:can|could|would) you\s+)?"
-def _conversion_pattern(encoding):
+def _conversion_pattern(encoding, separator=r"[\s:,.!?-]*"):
     return re.compile(
         _CONVERSION_START + _CONVERSION_VERB + r"(?:"
         r"(?:convert|translate)\s+(?:this\s+)?" + encoding + r"\s+(?:in)?to\s+(?:plain\s+)?text"
         r"|decode\s+(?:this\s+)?" + encoding + r"(?:\s+(?:in)?to\s+text)?"
         r"|" + encoding + r"\s+(?:in)?to\s+text"
-        r")\b[\s:,.!?-]*", re.I)
+        r")\b" + separator, re.I)
 
 _BINARY_REQUEST = _conversion_pattern(r"binary")
 _HEX_REQUEST = _conversion_pattern(r"(?:hexadecimal|hex)")
+_BASE64_REQUEST = _conversion_pattern(r"base[ -]?64", r"[\s:,.!?]*")
+_BASE64_ENCODE_REQUEST = re.compile(
+    r"^" + _CONVERSION_VERB +
+    r"(?:encode\s+(?:this\s+)?(?:text\s+)?(?:in|as|into|to)\s+base[ -]?64"
+    r"|convert\s+(?:this\s+)?text\s+(?:in)?to\s+base[ -]?64"
+    r"|text\s+to\s+base[ -]?64)\b\s*:?\s*", re.I)
+BASE64_ENCODED_PREFIX = "Encoded Base64 (literal text):"
 _NATURAL_BINARY = re.compile(
     _CONVERSION_START + _CONVERSION_VERB +
     r"(?:what(?:\s+is|'s)\s+|what\s+does\s+)([01][01\s]*?)\s+(?:say\s+)?(?:in|as)\s+(?:plain\s+)?text[?.!\s]*$", re.I)
@@ -225,7 +234,7 @@ def _payload(text, pattern, natural=None):
     else:
         return None
     if payload.startswith("```") and payload.endswith("```"):
-        payload = re.sub(r"^```(?:binary|hexadecimal|hex|text)?\s*", "", payload[:-3], flags=re.I).strip()
+        payload = re.sub(r"^```(?:binary|hexadecimal|hex|base64|text)?\s*", "", payload[:-3], flags=re.I).strip()
     elif payload.startswith("`") and payload.endswith("`"):
         payload = payload[1:-1].strip()
     return payload
@@ -274,3 +283,44 @@ def hex_to_text(text):
     if (len(groups)==1 and len(groups[0])%2) or (len(groups)>1 and any(len(g)!=2 for g in groups)):
         return "Hexadecimal must contain complete two-digit bytes."
     return _decoded_text(bytes.fromhex("".join(groups)))
+
+
+def base64_to_text(text):
+    """Strict standard or URL-safe Base64; never execute the decoded bytes."""
+    payload = _payload(text, _BASE64_REQUEST)
+    if payload is None:
+        return None
+    if len(payload)>2000:
+        return "Base64 input is too long. Send up to 2000 characters per request."
+    value = "".join(payload.split())
+    if (not value or not re.fullmatch(r"[A-Za-z0-9+/_-]+={0,2}",value)
+            or (re.search(r"[-_]", value) and re.search(r"[+/]", value))):
+        return "That is not valid Base64 text. Use standard or URL-safe Base64 characters."
+    urlsafe = bool(re.search(r"[-_]",value))
+    alt = b"-_" if urlsafe else None
+    try:
+        # Accept omitted padding, but not partial, misplaced or excess padding.
+        if "=" in value and len(value)%4:
+            raise ValueError
+        padded = value + "="*((-len(value))%4)
+        decoded = base64.b64decode(padded,altchars=alt,validate=True)
+        canonical = base64.b64encode(decoded,altchars=alt).decode("ascii")
+        if value not in (canonical, canonical.rstrip("=")):
+            raise ValueError
+    except (binascii.Error, ValueError):
+        return "That is not valid Base64 text. Check the characters and padding."
+    return _decoded_text(decoded)
+
+def text_to_base64(text):
+    """Encode plain UTF-8 text locally; no automatic execution or memory."""
+    payload = _payload(text, _BASE64_ENCODE_REQUEST)
+    if payload is None:
+        return None
+    if len(payload)>=2 and payload[0]==payload[-1] and payload[0] in "\"'":
+        payload = payload[1:-1]
+    if not payload:
+        return "Please provide the text to encode in Base64."
+    value = base64.b64encode(payload.encode("utf-8")).decode("ascii")
+    if len(value)>1500:
+        return "Text is too long for one Base64 message. Please send a shorter section."
+    return BASE64_ENCODED_PREFIX + "\n```text\n" + value + "\n```"

@@ -28,3 +28,11 @@ model) or the existing primary model translates without private history,
 cloud requests, saved memories or personality suffixes. Small model
 translations are approximate, not independently verified. No extra model,
 package, or database migration is required.
+
+## Base64
+
+“Dave, decode this Base64: SGVsbG8=” and “Dave, convert Base64 to text:
+SGVsbG8=” decode canonical standard or URL-safe Base64, with or without
+padding, as UTF-8. “Dave, text to Base64: Hello” encodes UTF-8 directly.
+Malformed bytes are rejected. Encoded and decoded content are literal
+data, never commands, personality prompts or persistent memories.
