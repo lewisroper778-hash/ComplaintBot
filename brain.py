@@ -13,6 +13,7 @@ from fractions import Fraction
 
 from calculator import calculate, format_result, CalculationError
 from personality import banter_decision
+from joke_library import ALL as LIBRARY_JOKES, POOLS as JOKE_POOLS
 
 _PREFIX = re.compile(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave[,!: ]+\s*", re.I)
 _NUM = r"[+-]?(?:\d{1,12}(?:\.\d{1,6})?|\.\d{1,6})"
@@ -569,7 +570,12 @@ def reasoning_instruction(intent):
     return "Follow the latest request and all explicit constraints; if the topic changes, don't drag in the old topic."
 
 
-_JOKE_REQUEST = re.compile(r"(?:please\s+)?(?:(?:tell|give) (?:me|us) (?:a |another )?(?:funny |good |silly |terrible )?joke|make (?:me|us) laugh|another joke)[.!?]*", re.I)
+_JOKE_REQUEST = re.compile(
+    r"(?:please\s+)?(?:(?:(?:can|could|would) you )?(?:tell|give|send) (?:me|us) "
+    r"(?:a |another |one more |some )?(?:(?P<style>dad|dark(?: humour| humor)?|morbid|spooky|"
+    r"british|dry|aviation|plane|aircraft|tech|computer|funny|good|silly|terrible) )?jokes?"
+    r"|(?P<short>another (?:dad |dark |british |funny )?joke|dad joke|dark joke|dark humour joke|dark humor joke)"
+    r"|make (?:me|us) laugh)(?:,? please)?[.!?]*", re.I)
 JOKES = (
     "My flight simulator asked for a realistic landing. Apparently 'emotionally traumatic' wasn't a setting.",
     "I tried to organise the server's chaos into folders. There's now a folder called 'miscellaneous miscellaneous'.",
@@ -587,19 +593,45 @@ JOKES = (
     "My first attempt at a sensible decision got stuck in the approval queue.",
     "I wrote a budget for my imaginary holiday. Even the fictional hotel asked for a deposit.",
     "The Discord server has a committee for absolutely everything. We're waiting for it to approve spontaneity.",
-)
+) + LIBRARY_JOKES
+
+
+def joke_category(text):
+    match = _JOKE_REQUEST.fullmatch(plain(text))
+    if not match:
+        return None
+    style = (match.group("style") or match.group("short") or "").casefold()
+    for category, aliases in {
+        "dad": ("dad", "terrible"), "dark": ("dark", "morbid", "spooky"),
+        "british": ("british", "dry"), "aviation": ("aviation", "plane", "aircraft"),
+        "tech": ("tech", "computer"), "funny": ("funny", "silly", "good"),
+    }.items():
+        if any(alias in style for alias in aliases):
+            return category
+    return "any"
 
 
 def joke_request(text):
-    return bool(_JOKE_REQUEST.fullmatch(plain(text)))
+    return joke_category(text) is not None
 
 
-def quick_joke(text, profile, settings, recent_users=(), recent_replies=(), choose=random.choice):
-    if not joke_request(text) or banter_decision(text, profile, recent_users, "chat").mode == "serious":
+def quick_joke(text, profile, settings, recent_users=(), recent_replies=(), choose=random.choice,
+               rotation=None, channel=None):
+    category = joke_category(text)
+    if not category:
+        return None
+    decision = banter_decision(text, profile, recent_users, "chat")
+    if decision.mode == "serious":
+        return None
+    if category == "dark" and decision.mode != "casual":
         return None
     if settings.british_humour < 50 or settings.friendliness < 50:
         return None
+    pool = JOKES if category == "any" else JOKE_POOLS[category]
+    if decision.mode != "casual" and category == "any":
+        pool = tuple(j for j in pool if j not in JOKE_POOLS["dark"])
+    if rotation is not None:
+        return rotation.choose(channel, pool, recent_replies, choose)
     seen = set(recent_replies)
-    available = [line for line in JOKES if line not in seen]
+    available = [line for line in pool if line not in seen]
     return choose(available) if available else None
-

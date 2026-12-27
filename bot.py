@@ -24,6 +24,7 @@ from entertainment import ConversationGames, GroupQuiz
 from mentions import ExplicitMentions, parse_request
 from brain import (DaveIdentity, CANON, character_lore_topic, local_reasoning, reasoning_instruction,
                    referential_followup, joke_request, quick_joke, selfie_requested, gift_photo_requested, wave_video_requested, song_requested, corner_photo_requested, ogre_gag_requested)
+from joke_library import JokeRotation
 from instant_banter import instant_intent, instant_reply, aircraft_preference_reply, top_bottom_reply
 from companion import utility, local_now, companion_instruction, natural_reminder, natural_episode
 from calculator import CalculationError, calculate_request, chat_calculation, binary_to_text, hex_to_text, base64_to_text, text_to_base64, auto_decode_text, DECODED_TEXT_PREFIX, BASE64_ENCODED_PREFIX
@@ -199,6 +200,7 @@ class DodgyDaveBot(commands.Bot):
         self.ai = None
         self.research = ResearchClient(RESEARCH_SETTINGS)
         self.games = ConversationGames()
+        self.joke_rotation = JokeRotation()
         self.group_quiz = GroupQuiz()
         self.research_presentation = ResearchPresentation()
         self.explicit_mentions = ExplicitMentions()
@@ -805,7 +807,7 @@ class DodgyDaveBot(commands.Bot):
             await asyncio.to_thread(self.memory.set_spontaneous,user_key,False)
         mention_request = parse_request(content, self.user.id if self.user else 0)
         stopping_mentions = mention_request and mention_request[0] == "stop"
-        if wait > 0 and binary_result is None and translation is None and not bare_disagreement and not ogre_gag and not harry_cameo and boundary_reply is None and not stopping_mentions and not phrase_choice and morning_choice is None and memory_choice is None and feedback is None and not retry_choice and not followup(content) and not message.reference and not style_choice and not review_choice and not friendship_remove and not research_requested and not explicit_save(content) and not memory_request(content) and not recall_label(clean_memory_text(content)):
+        if wait > 0 and binary_result is None and translation is None and not bare_disagreement and not ogre_gag and not joke_request(content) and not harry_cameo and boundary_reply is None and not stopping_mentions and not phrase_choice and morning_choice is None and memory_choice is None and feedback is None and not retry_choice and not followup(content) and not message.reference and not style_choice and not review_choice and not friendship_remove and not research_requested and not explicit_save(content) and not memory_request(content) and not recall_label(clean_memory_text(content)):
             if re.match(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave(?:[,!: ]|$)", message.content, re.I):
                 await message.reply("Give me a second between new questions, or reply to my answer to continue.",
                                     mention_author=False, allowed_mentions=discord.AllowedMentions.none())
@@ -1475,10 +1477,13 @@ class DodgyDaveBot(commands.Bot):
                         self.reply_owners.get(parent.id) == user_key)
                     if reply is None and not retry_previous_answer and (not message.reference or own_bot_reference):
                         reply = aircraft_preference_reply(content, profile, PERSONALITY, prior_user)
-                    if reply is None and not retry_previous_answer and not followup(content) and not reference and INSTANT_BANTER and not fact and (not message.reference or own_bot_reference):
+                    if reply is None and joke_request(content) and not retry_previous_answer and INSTANT_BANTER and not fact:
                         reply = quick_joke(content, profile, PERSONALITY, prior_user,
-                                           [m["content"] for m in recent if m["role"] == "assistant"])
+                                           [m["content"] for m in recent if m["role"] == "assistant"],
+                                           rotation=self.joke_rotation, channel=message.channel.id)
                         local_banter = reply is not None
+                        if local_banter:
+                            route, answered_model = "local joke library", "deterministic"
                     if (reply is None and not retry_previous_answer and not followup(content) and not reference and INSTANT_BANTER and not fact and
                             (not message.reference or own_bot_reference)):
                         reply = instant_reply(content, profile, PERSONALITY, prior_user,

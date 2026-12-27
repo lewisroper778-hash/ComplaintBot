@@ -39,3 +39,18 @@ spacing, question forms and common spelling variants) receives exactly
 "It’s all ogre now 😉". The fixed response uses neither inference nor memory
 storage, and respects the human-to-human reply gate. Translation and conversion
 requests retain their own routes.
+
+## Expanded joke library
+
+2,456 distinct joke strings, including the existing 16 originals, 40 standalone
+dad jokes and 2,400 combination variants across 10 hand-written joke families.
+Ask for a dad, dark, British, funny, tech or aviation joke. The dark category is
+spooky and macabre absurdity, not jokes about real tragedies or individuals.
+Each channel tracks used joke strings in memory, rotating without exact repeats
+until the requested pool runs out; it resets on bot restart or channel-cache
+eviction (32 channels maximum). No models, network, extra dependencies or SQLite
+migration. This is a combinatorial library, not thousands of individually
+hand-written punchlines.
+
+Invited adult banter also uses a more natural, cheeky non-graphic tone in the
+existing local adult discussion route, without changing private-information protections.
