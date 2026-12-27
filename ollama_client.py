@@ -21,7 +21,7 @@ class InferenceSettings:
     keep_alive: str = "30m"
     concurrency: int = 1
     queue_size: int = 2
-    queue_timeout: int = 20
+    queue_timeout: int = 180
     gpu_layers: int = 0
     threads: int = 4
 
@@ -51,7 +51,7 @@ class InferenceSettings:
             keep_alive=os.getenv("OLLAMA_KEEP_ALIVE", "-1" if nemotron else "30m"),
             concurrency=int(os.getenv("OLLAMA_CONCURRENCY", "1")),
             queue_size=int(os.getenv("OLLAMA_QUEUE_SIZE", "2")),
-            queue_timeout=int(os.getenv("OLLAMA_QUEUE_TIMEOUT_SECONDS", "20")),
+            queue_timeout=int(os.getenv("OLLAMA_QUEUE_TIMEOUT_SECONDS", "180")),
             gpu_layers=int(os.getenv("OLLAMA_GPU_LAYERS", "0")),
             threads=int(os.getenv("OLLAMA_NUM_THREADS", "6" if q8 else "4")),
         )

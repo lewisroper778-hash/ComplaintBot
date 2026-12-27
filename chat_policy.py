@@ -6,6 +6,7 @@ from personality import social_banter, context_mode
 from entertainment import game_request
 from instant_banter import instant_intent
 from brain import reasoning_task, referential_followup
+from collaboration_brain import short_clarification
 
 SYSTEM_PROMPT = (
     "You are Dodgy Dave, a friendly British Discord assistant, not the server owner. "
@@ -75,7 +76,7 @@ def continuation(text):
 
 def followup(text):
     text = re.sub(r"^dave[,!: ]+\s*", "", text.strip(), flags=re.I)
-    return bool(_FOLLOWUP.search(text) or _CORRECTION.search(text) or revision(text) or continuation(text) or referential_followup(text)
+    return bool(short_clarification(text) or _FOLLOWUP.search(text) or _CORRECTION.search(text) or revision(text) or continuation(text) or referential_followup(text)
                 or re.search(r"^(?:(?:can|could|would) you )?(?:expand on (?:that|this|it)|show (?:me )?(?:the|your) working|explain (?:the )?(?:first|second|third|last|next) (?:part|point|step)|why did you say that|same (?:thing )?for (?:that|this|it)|what (?:if|about) (?:it|that|this) (?:was|were|had|is))\b", text, re.I)
                 or re.search(r"\b(?:of them|of those|of it|left now|have (?:i|we) got left|(?:do i|do we) have left|previous (?:answer|question|message|calculation)|original question|your (?:last|earlier) (?:answer|reply)|recalculate|correct your answer)\b", text, re.I))
 
@@ -100,6 +101,8 @@ def chat_policy(text):
         return ChatPolicy(0.0, 240, not bool(re.search(r"\d", text) and not followup(text)), "math")
     if game_request(text):
         return ChatPolicy(0.72, 150, True, "chat")
+    if short_clarification(text):
+        return ChatPolicy(0.15, 150, True, "chat")
     if revision(text):
         return ChatPolicy(0.25, 400, True, "chat")
     if re.fullmatch(r"(?:please )?(?:(?:tell|give) (?:me|us) (?:a )?(?:funny |ridiculous |short )?story|(?:tell|give) (?:me|us) (?:a )?(?:funny )?joke|(?:let's|lets) debate(?: .{1,120})?)[.!?]*", text, re.I):
@@ -115,4 +118,5 @@ def chat_policy(text):
     if correction(text) or _FACTUAL.search(text) or _EXPLAIN.search(text):
         return ChatPolicy(0.1, 800 if _DETAIL.search(text) else 400, followup(text) or bool(re.search(r"\b(?:my|me|i|our)\b", text, re.I)), "factual")
     return ChatPolicy(0.68, 800 if _DETAIL.search(text) else (150 if len(text.split()) <= 12 else 300), True, "chat")
+
 
