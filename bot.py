@@ -26,9 +26,10 @@ from brain import (DaveIdentity, CANON, character_lore_topic, local_reasoning, r
                    referential_followup, joke_request, quick_joke, selfie_requested, gift_photo_requested, wave_video_requested)
 from instant_banter import instant_intent, instant_reply, aircraft_preference_reply, top_bottom_reply
 from companion import utility, local_now, companion_instruction, natural_reminder, natural_episode
-from calculator import CalculationError, calculate_request, chat_calculation, binary_to_text, hex_to_text, base64_to_text, text_to_base64, DECODED_TEXT_PREFIX, BASE64_ENCODED_PREFIX
+from calculator import CalculationError, calculate_request, chat_calculation, binary_to_text, hex_to_text, base64_to_text, text_to_base64, auto_decode_text, DECODED_TEXT_PREFIX, BASE64_ENCODED_PREFIX
 from reasoning_tools import passenger_manifest, inventory_question
 from translation import translation_request, translate_local, TRANSLATION_PREFIX
+from adult_chat import adult_request, adult_messages, ADULT_PREFIX
 from chat_policy import SYSTEM_PROMPT, LLAMA_SYSTEM_PROMPT, chat_policy, correction, followup, revision, continuation
 from memory import ConversationMemory
 from conversation import phrase_request, frustration_feedback, runtime_reply, suppress_fillers
@@ -85,6 +86,22 @@ def character_media(kind):
         except OSError:
             continue
     return None, None
+
+
+def rotating_selfie(index):
+    """Cycle through the approved photos; an invalid explicit override stays invalid."""
+    first, first_name = character_media("selfie")
+    if first is None:
+        return None, None
+    candidates = [(first, first_name)]
+    for name in ("Dave_Selfie_Street.jpg", "Dave_Selfie_Airport.jpg"):
+        asset = CHARACTER_MEDIA_DIR / name
+        try:
+            if asset.is_file() and 0 < asset.stat().st_size <= 8 * 1024 * 1024 and asset.resolve() != first.resolve():
+                candidates.append((asset,name))
+        except OSError:
+            continue
+    return candidates[index % len(candidates)]
 
 
 # --------------------------------------------------
@@ -185,6 +202,7 @@ class DodgyDaveBot(commands.Bot):
         self.pending_chat = set()
         self.queue_rejections = 0
         self.local_reasoning_count = 0
+        self.selfie_index = 0
         self.reply_owners = OrderedDict()
         self.started_at = time.monotonic()
         self.reminder_task = None
@@ -591,7 +609,7 @@ class DodgyDaveBot(commands.Bot):
             return ""
         if self.memory.automatic and not safe_turn(parent.content):
             return ""
-        if parent.channel.id != key[0] or parent.content.startswith((DECODED_TEXT_PREFIX, BASE64_ENCODED_PREFIX, TRANSLATION_PREFIX)):
+        if parent.channel.id != key[0] or parent.content.startswith((DECODED_TEXT_PREFIX, BASE64_ENCODED_PREFIX, TRANSLATION_PREFIX, ADULT_PREFIX)):
             return ""
         return reply_context(self.reply_owners.get(parent.id), parent.author.id,
                              self.user.id if self.user else None, key, parent.content)
@@ -688,13 +706,29 @@ class DodgyDaveBot(commands.Bot):
                 return
             content = "Please look at this attachment."
         parent = await self.resolve_reply(message)
+        bot_id = getattr(self.user, "id", 0)
+        named = bool(re.match(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave(?:[,!: ]|$)", content, re.I)
+                     or re.search(r",\s*(?:dodgy\s+)?dave[.!?]*$", content, re.I))
+        tagged = bool(bot_id and re.match(rf"^<@!?{bot_id}>", content))
+        mentioned = bool(bot_id and re.search(rf"<@!?{bot_id}>", content))
+        discord_ref = getattr(message,"reference",None)
+        reference_id = getattr(discord_ref,"message_id",None)
+        is_forward = getattr(getattr(discord_ref,"type",None),"value",None) == 1
+        reply_to_dave = bool(not is_forward and ((parent is not None and bot_id and
+                            getattr(getattr(parent,"author",None),"id",0)==bot_id)
+                            or (parent is None and reference_id in self.reply_owners)))
+        replying_elsewhere = bool(not is_forward and
+                                  (parent is not None or reference_id is not None) and not reply_to_dave)
+        # A reply to someone else is not an invitation to Dave. Apply the
+        # gate BEFORE auto-decoding, persona triggers, memory and inference.
+        # Unresolved/deleted references are treated conservatively.
+        if replying_elsewhere and not (named or mentioned):
+            await self.process_commands(message)
+            return
+        # High-confidence standalone encoded data is itself a direct request in Dave's channel.
+        auto_decoded = auto_decode_text(content) if not getattr(message,"attachments",None) else None
         if ADDRESS_ONLY:
-            bot_id = getattr(self.user, "id", 0)
-            ref = parent
-            reply_to_dave = bool(bot_id and getattr(getattr(ref, "author", None), "id", 0) == bot_id)
-            named = re.match(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave(?:[,!: ]|$)", content, re.I)
-            tagged = bool(bot_id and re.match(rf"^<@!?{bot_id}>", content))
-            if not (named or tagged or reply_to_dave or images or harry_trigger(content)):
+            if not (named or mentioned or reply_to_dave or images or harry_trigger(content) or auto_decoded):
                 if media_enabled("DAVE_SPONTANEOUS"):
                     key=(message.channel.id,message.author.id)
                     if stop_banter_reply(content):
@@ -720,7 +754,7 @@ class DodgyDaveBot(commands.Bot):
                     return
                 content = "Please look at this attachment."
         # Decoded data must not become AI reply context, even if quoted later.
-        if parent and self.user and parent.author.id == self.user.id and parent.content.startswith((DECODED_TEXT_PREFIX, BASE64_ENCODED_PREFIX, TRANSLATION_PREFIX)):
+        if parent and self.user and parent.author.id == self.user.id and parent.content.startswith((DECODED_TEXT_PREFIX, BASE64_ENCODED_PREFIX, TRANSLATION_PREFIX, ADULT_PREFIX)):
             parent = None
         user_key = (
             message.channel.id,
@@ -743,7 +777,12 @@ class DodgyDaveBot(commands.Bot):
         if binary_result is None:
             binary_result = base64_to_text(content)
             conversion_route = "base64 decoding"
+        if binary_result is None and not getattr(message,"attachments",None):
+            detected = auto_decoded or auto_decode_text(content)
+            if detected:
+                conversion_route, binary_result = detected
         translation = translation_request(content) if binary_result is None else None
+        adult_kind = adult_request(content) if binary_result is None and translation is None else None
         bare_disagreement = bool(re.fullmatch(r"(?:(?:hey|hi|oi)\s+)?(?:dave[,!: ]+)?i don['’]t think so(?:[, ]+dave)?[.!?]*", content, re.I))
         morning_choice = greeting_choice(content)
         harry_cameo = harry_trigger(content)
@@ -798,7 +837,7 @@ class DodgyDaveBot(commands.Bot):
 
             # Users see the privacy terms at entry; no unsolicited recording/memory notice.
             # A persisted opt-out is never overridden, and DAVE_AUTO_PROFILE=false still disables enrolment.
-            if memory_choice is None and binary_result is None and translation is None and not bare_disagreement:
+            if memory_choice is None and binary_result is None and translation is None and adult_kind is None and not bare_disagreement:
                 await asyncio.to_thread(self.memory.enroll_under_terms,user_key)
             preview = None
             turn_started = time.monotonic()
@@ -890,6 +929,24 @@ class DodgyDaveBot(commands.Bot):
                     self.monitor.record(user_key,"local translation",model,time.monotonic()-turn_started)
                     self.chat_replies += 1
                     return
+                if reply is None and adult_kind is not None:
+                    if adult_kind == "media":
+                        answer = "Nah mate, ordinary selfies only. I don't send explicit images."
+                        model = "deterministic"
+                    elif adult_kind == "private":
+                        answer = "That's their business, mate. I won't guess or disclose anyone's intimate preferences."
+                        model = "deterministic"
+                    else:
+                        if (headroom := host_available_mib()) is not None and headroom < 256:
+                            raise InferenceError("memory")
+                        model = OLLAMA_MODEL
+                        async with message.channel.typing(), long_progress():
+                            answer = await ask_ollama(adult_messages(content,adult_kind),temperature=.15,
+                                                      num_predict=550,model=model)
+                    await self.deliver(message,user_key,ADULT_PREFIX+" "+answer,preview)
+                    self.monitor.record(user_key,"adult discussion",model,time.monotonic()-turn_started)
+                    self.chat_replies += 1
+                    return
                 if reply is None and bare_disagreement:
                     await self.deliver(message,user_key,"Fair point. Which question or part of my answer should I recheck? I don't want to guess.")
                     self.monitor.record(user_key,"clarification","deterministic",time.monotonic()-turn_started)
@@ -924,13 +981,19 @@ class DodgyDaveBot(commands.Bot):
                     wants_wave = wave_video_requested(content)
                     if wants_selfie or wants_gift_photo or wants_wave:
                         kind = "wave" if wants_wave else "selfie" if wants_selfie else "present"
-                        character_attachment, attachment_filename = character_media(kind)
+                        if kind == "selfie":
+                            character_attachment, attachment_filename = rotating_selfie(self.selfie_index)
+                            if character_attachment:
+                                self.selfie_index += 1
+                        else:
+                            character_attachment, attachment_filename = character_media(kind)
                         if wants_wave:
                             store_exchange = False
                             reply = ("Iye mush, I'm a real bot, not a human! Here's my AI-generated character giving you a wave. 👋"
                                      if character_attachment else
                                      "I'm real as a bot, mush, not a human. My AI-generated waving clip isn't installed just yet.")
                         elif wants_selfie:
+                            store_exchange = False
                             reply = ("Here's my fictional character's selfie — looking sharp, obviously!"
                                      if character_attachment else f"My fictional appearance is {CANON.appearance}. My selfie file isn't installed just yet.")
                         else:
@@ -1494,6 +1557,8 @@ class DodgyDaveBot(commands.Bot):
                             style += " Avoid the user's selected filler phrases: " + ", ".join(blocked_phrases) + ". Do not repeat them even as jokes."
                         if reference:
                             style += " The explicit reply target takes priority over other historical turns."
+                        if replying_elsewhere:
+                            style += " The current speaker is replying to another Discord member but explicitly invited you. Answer only their direct request; do not assume the other member's words are addressed to you or invent their context."
                         if knowledge:
                             style += " Explain the established concept directly in plain language. Do not claim you searched or invent precise figures."
                             if knowledge == "aerodynamics":

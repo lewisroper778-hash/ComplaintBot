@@ -193,7 +193,9 @@ def selfie_requested(text):
         r"(?:send|take) (?:a |your )?selfie(?: of yourself)?|(?:can i|may i) see (?:a |your )?(?:selfie(?: of (?:you|yourself))?|(?:photo|pic|picture) of you)|"
         r"let (?:me|us) see (?:your face|what you look like)|"
         r"(?:show|send) (?:me|us) (?:your face|what you look like|your selfie)|"
-        r"have you got (?:a |your )?selfie(?: of yourself)?)", value))
+        r"have you got (?:a |your )?selfie(?: of yourself)?"
+        r"|(?:show|send|give) (?:me |us )?(?:another|a (?:new|different)) (?:selfie(?: of yourself)?|(?:photo|pic|picture) of (?:you|yourself))"
+        r"|(?:another|a new|a different) selfie)", value))
 
 
 def wave_video_requested(text):
@@ -559,3 +561,4 @@ def quick_joke(text, profile, settings, recent_users=(), recent_replies=(), choo
     seen = set(recent_replies)
     available = [line for line in JOKES if line not in seen]
     return choose(available) if available else None
+
