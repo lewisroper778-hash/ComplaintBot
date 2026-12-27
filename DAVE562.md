@@ -17,3 +17,14 @@ disabled; the bot's literal result is excluded from subsequent reply context.
 Bare disagreement ("I don't think so Dave") asks which part needs checking,
 rather than guessing an unrelated topic. The user can paste the original
 question for exact re-evaluation. No database or Ollama changes are required.
+
+## Local language translation
+
+Use “Dave, translate hello into French”, “translate to English: bonjour”,
+or “how do you say good morning in Spanish?”. Many named languages and
+regional Portuguese/Chinese options are recognised. Each request is
+limited to 600 characters; local Qwen (when configured as a resident
+model) or the existing primary model translates without private history,
+cloud requests, saved memories or personality suffixes. Small model
+translations are approximate, not independently verified. No extra model,
+package, or database migration is required.
