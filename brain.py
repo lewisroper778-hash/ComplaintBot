@@ -198,6 +198,20 @@ def selfie_requested(text):
         r"|(?:another|a new|a different) selfie)", value))
 
 
+
+def song_requested(text):
+    """Direct requests for Dave's fixed original musical number."""
+    value=plain(text).casefold().replace("’","'").strip(" .!?")
+    value=re.sub(r"^(?:please |(?:can|could|would|will) you )+","",value)
+    value=re.sub(r"[, ]+please$","",value)
+    if len(value)>150 or "\n" in value:
+        return False
+    return bool(re.fullmatch(
+        r"(?:sing(?:\s+(?:me|us|for me|for us))?(?:\s+(?:a song|something|your song|your (?:favourite|favorite) song|a tune))?"
+        r"|sing\s+.{1,100}|(?:show|let) (?:me|us) (?:hear|listen to) your singing voice"
+        r"|(?:play|send) (?:me |us )?your (?:song|ballad|musical number)"
+        r"|can you sing)",value,re.I)) and not bool(re.match(r"sing\s+(?:praises|praise|along with|out the answer|about the following)",value,re.I))
+
 def wave_video_requested(text):
     """Only direct requests for Dave's fictional character clip, not arbitrary videos."""
     value = plain(text).casefold().replace("’", "'").strip(" .!?")

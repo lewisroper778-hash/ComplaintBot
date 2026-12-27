@@ -23,7 +23,7 @@ from social_links import social_preview
 from entertainment import ConversationGames, GroupQuiz
 from mentions import ExplicitMentions, parse_request
 from brain import (DaveIdentity, CANON, character_lore_topic, local_reasoning, reasoning_instruction,
-                   referential_followup, joke_request, quick_joke, selfie_requested, gift_photo_requested, wave_video_requested)
+                   referential_followup, joke_request, quick_joke, selfie_requested, gift_photo_requested, wave_video_requested, song_requested)
 from instant_banter import instant_intent, instant_reply, aircraft_preference_reply, top_bottom_reply
 from companion import utility, local_now, companion_instruction, natural_reminder, natural_episode
 from calculator import CalculationError, calculate_request, chat_calculation, binary_to_text, hex_to_text, base64_to_text, text_to_base64, auto_decode_text, DECODED_TEXT_PREFIX, BASE64_ENCODED_PREFIX
@@ -67,6 +67,8 @@ _CHARACTER_MEDIA = {
                {".png", ".jpg", ".jpeg", ".webp"}, "Dave_Selfie"),
     "present": ("DAVE_PRESENT_PATH", "/data/Dave_Christmas_Present.png", "Dave_Christmas_Present.jpg",
                 {".png", ".jpg", ".jpeg", ".webp"}, "Dave_Christmas_Present"),
+    "song": ("DAVE_SONG_PATH", "/data/Dave_Song.mp3", "Dave_Empty_Sofa.mp3",
+             {".mp3", ".wav", ".ogg", ".m4a"}, "Dave_Empty_Sofa"),
     "wave": ("DAVE_WAVE_VIDEO_PATH", "/data/Dave_Wave.mp4", "Dave_Wave.mp4",
              {".mp4"}, "Dave_Wave"),
 }
@@ -991,15 +993,23 @@ class DodgyDaveBot(commands.Bot):
                     wants_selfie = selfie_requested(content)
                     wants_gift_photo = gift_photo_requested(content)
                     wants_wave = wave_video_requested(content)
-                    if wants_selfie or wants_gift_photo or wants_wave:
-                        kind = "wave" if wants_wave else "selfie" if wants_selfie else "present"
+                    wants_song = song_requested(content)
+                    if wants_selfie or wants_gift_photo or wants_wave or wants_song:
+                        kind = "song" if wants_song else "wave" if wants_wave else "selfie" if wants_selfie else "present"
                         if kind == "selfie":
                             character_attachment, attachment_filename = rotating_selfie(self.selfie_index)
                             if character_attachment:
                                 self.selfie_index += 1
                         else:
                             character_attachment, attachment_filename = character_media(kind)
-                        if wants_wave:
+                        if wants_song:
+                            store_exchange = False
+                            reply = ("Ladies and gentlemen, presenting my original instrumental ballad, The Empty Sofa. "
+                                     "Imagine me dramatically performing it, mush! 🎹"
+                                     if character_attachment else
+                                     "My song file isn't installed yet, mate.")
+                            route, answered_model = "character song", "deterministic"
+                        elif wants_wave:
                             store_exchange = False
                             reply = ("Iye mush, I'm a real bot, not a human! Here's my AI-generated character giving you a wave. 👋"
                                      if character_attachment else
