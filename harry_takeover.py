@@ -44,7 +44,7 @@ def tagged_entries(text):
             skipped += 1
             continue
         # Content-derived topic deduplicates repeated tags; no cross-user reads.
-        topic = "tagged note " + hashlib.sha256(value.casefold().encode()).hexdigest()[:20]
+        topic = "tagged note " + hashlib.sha256(value.casefold().encode()).hexdigest()[:20].translate(str.maketrans("0123456789abcdef", "abcdefghijklmnop"))
         result.append(Entry(topic,value,True))
     return tuple(result), skipped
 
