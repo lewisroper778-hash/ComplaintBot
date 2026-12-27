@@ -146,10 +146,37 @@ def calculate_request(text):
     return format_result(calculate(candidate))
 
 
+def bat_ball_calculation(text):
+    """Solve the full two-price relationship exactly, using the supplied amounts."""
+    value = re.sub(r"\*\*|__", "", text).strip()
+    match = re.fullmatch(
+        r"(?:a |the )?bat and (?:a |the )?ball cost(?:s)? ([$£€])(\d{1,7}(?:\.\d{1,2})?)"
+        r"(?: together| in total)?[.!]\s*(?:the |a )?bat costs? \1(\d{1,7}(?:\.\d{1,2})?)"
+        r" more than (?:the |a )?ball[.!]\s*(?:how much (?:is|does) (?:the |a )?ball(?: cost)?|what (?:is|does) (?:the |a )?ball(?: cost)?)[?.!]*",
+        value,re.I)
+    if not match:
+        return None
+    currency,total,difference = match.groups()
+    total,difference = Fraction(total), Fraction(difference)
+    if difference > total:
+        return "Those amounts are inconsistent: the higher price difference exceeds the total."
+    ball = (total-difference)/2
+    bat = ball+difference
+    def money(amount):
+        # Exact values to the cent/penny where possible; no binary float rounding.
+        pennies = amount*100
+        if pennies.denominator == 1:
+            n = pennies.numerator
+            return f"{currency}{n//100}.{n%100:02d}"
+        return f"{currency}{float(amount):.3f}"
+    ball_label = f"{int(ball*100)}p ({money(ball)})" if currency=="£" and 0 <= ball < 1 and (ball*100).denominator==1 else money(ball)
+    return f"The ball costs **{ball_label}**. The bat costs **{money(bat)}**. Check: {money(bat)} + {money(ball)} = {money(total)}."
+
+
 def chat_calculation(text):
     """Return a verified reply for supported standalone requests, else None."""
     text = re.sub(r"^dave[,!: ]+\s*", "", text.strip(), flags=re.I)
-    result = passenger_calculation(text)
+    result = bat_ball_calculation(text) or passenger_calculation(text)
     if result is not None:
         return result
     candidate = re.sub(r"^(?:calculate|what is|what's|work out)\s+", "", text, flags=re.I)
@@ -166,3 +193,4 @@ def chat_calculation(text):
         return f"`{candidate}` = **{format_result(calculate(candidate))}**"
     except CalculationError as exc:
         return str(exc)
+

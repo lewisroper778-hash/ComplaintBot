@@ -34,6 +34,7 @@ def style_request(text):
         ("mode","supportive",r"(?:be|stay) supportive(?: from now on)?"),
         ("mode","auto",r"(?:go back to|use) your normal (?:style|personality)(?: from now on)?"),
         ("banter","no",r"(?:stop (?:roasting|teasing) me|don't (?:roast|tease) me) (?:anymore|from now on)"),
+        ("banter","no",r"(?:stop calling me daddy|don't call me daddy|no more okay,? daddy)(?: please)?"),
         ("banter","yes",r"you can (?:roast|tease) me again"),
         ("communication_style","Detailed explanations when requested",r"(?:give me|use) more detailed (?:answers|explanations)(?: from now on)?"),
         ("communication_style","Plain language, explain jargon",r"(?:use plain (?:english|language)|explain things in simple terms)(?: from now on)?"),
@@ -103,4 +104,5 @@ def generation_room(system,latest,context,requested):
     cost=lambda value:message_cost({"content":value})
     room=context-96-cost(system)-cost(latest)
     return min(requested,room) if min(requested,room)>=64 else 0
+
 
