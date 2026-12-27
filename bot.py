@@ -1015,6 +1015,12 @@ class DodgyDaveBot(commands.Bot):
                     elif entries or skipped:
                         reply += "\n*Dave's memory: nothing saved (memory disabled or sentence not eligible).*"
                     route, answered_model = "Harry fictional cameo", "deterministic"
+                if (reply is None and getattr(message,"attachments",None)
+                        and character_lore_topic(content)=="harry_photo_identity"
+                        and not re.search(r"\b(?:privately|dm me|private message)\b",content,re.I)):
+                    store_exchange=False
+                    reply=IDENTITY.lore_reply("harry_photo_identity",content,{},PERSONALITY)
+                    route,answered_model="fictional character canon","deterministic"
                 if reply is None and not getattr(message, "attachments", None):
                     wants_selfie = selfie_requested(content)
                     wants_gift_photo = gift_photo_requested(content)
@@ -1072,7 +1078,7 @@ class DodgyDaveBot(commands.Bot):
                 if reply is None and re.fullmatch(r"(?:dave[,!: ]+)?(?:how are you running|show (?:your )?(?:health|status|diagnostics)|system status|how much (?:ram|memory) (?:have you got|are you using)|how many (?:free )?cloud requests (?:are left|do you have left))[.!?]*",content,re.I):
                     store_exchange=False
                     quota=await asyncio.to_thread(self.cloud.quota_remaining)
-                    reply=(f"Dave {DAVE_VERSION} | Conversation: {OLLAMA_MODEL} | Resident partner: {DEEP_MODEL or 'none'} | available headroom: {available_mib()} MiB | "
+                    reply=(f"Dave {DAVE_VERSION} | Conversation: {OLLAMA_MODEL} | Resident partner: {DEEP_MODEL or 'none'} | Vision: {os.getenv('DAVE_VISION_MODEL','').strip() or 'disabled'} | available headroom: {available_mib()} MiB | "
                            f"Cloud enabled: {self.cloud.enabled} | free quota remaining: {quota if quota is not None else 'unknown'} | "
                            f"Residency: {self.monitor.residency} | average answer: {self.monitor.snapshot()['average_answer_latency_seconds']:.1f}s | "
                            f"{self.cloud.status()}")
