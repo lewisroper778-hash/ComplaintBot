@@ -32,7 +32,7 @@ from memory import ConversationMemory
 from conversation import phrase_request, frustration_feedback, runtime_reply, suppress_fillers
 from morning import public_morning_date, public_greeting, greeting_choice, morning_date, greeting
 from christmas import christmas_day, CHRISTMAS_MESSAGE
-from collaboration_brain import model_roles, PublicExchanges, short_clarification, aircraft_options, preference_choice, public_turn, focused_answer
+from collaboration_brain import model_roles, PublicExchanges, short_clarification, preference_choice, public_turn, focused_answer
 from natural_media import IMAGE, PendingMedia, RecentVisualContext, visual_followup, run_natural, natural_candidate
 from semantic_memory import (CUSTOM_PREFIX, display_field, recall_label, match_field, parse_custom,
                              fallback_source, model_entry, recall_response)
@@ -888,7 +888,7 @@ class DodgyDaveBot(commands.Bot):
                 if reply is None and re.fullmatch(r"(?:dave[,!: ]+)?(?:how are you running|show (?:your )?(?:health|status|diagnostics)|system status|how much (?:ram|memory) (?:have you got|are you using)|how many (?:free )?cloud requests (?:are left|do you have left))[.!?]*",content,re.I):
                     store_exchange=False
                     quota=await asyncio.to_thread(self.cloud.quota_remaining)
-                    reply=(f"Dave {DAVE_VERSION} | Model: {OLLAMA_MODEL} | Deep: {DEEP_MODEL or OLLAMA_MODEL} | available headroom: {available_mib()} MiB | "
+                    reply=(f"Dave {DAVE_VERSION} | Conversation: {OLLAMA_MODEL} | Resident partner: {DEEP_MODEL or 'none'} | available headroom: {available_mib()} MiB | "
                            f"Cloud enabled: {self.cloud.enabled} | free quota remaining: {quota if quota is not None else 'unknown'} | "
                            f"Residency: {self.monitor.residency} | average answer: {self.monitor.snapshot()['average_answer_latency_seconds']:.1f}s | "
                            f"{self.cloud.status()}")
@@ -1531,7 +1531,7 @@ class DodgyDaveBot(commands.Bot):
                                                             decision.mode, tone_intent)
                             requested = bool(retry_previous_answer) or deep_requested(content,policy.intent) or check_requested(content,policy.intent,automatic=True)
                             checking = requested and deep_allowed(self.ai) and (not DEEP_MODEL or bool(retry_previous_answer) or check_requested(content, policy.intent, automatic=False))
-                            if requested and not checking and (not DEEP_MODEL or active_model != DEEP_MODEL):
+                            if requested and not checking and (not DEEP_MODEL or active_model != selected_text_model(content,"reasoning")):
                                 self.deep_deferred += 1
                             if checking:
                                 budget = min(budget, 480)
@@ -1689,7 +1689,7 @@ async def research_answer(question):
     if bot.session is None:
         return UNAVAILABLE
     async def research_ask(*args, **kwargs):
-        if DEEP_MODEL: kwargs["model"] = DEEP_MODEL
+        if DEEP_MODEL: kwargs["model"] = selected_text_model(question,"reasoning")
         return await ask_ollama(*args, **kwargs)
     return await research_response(bot.research, bot.session, question, research_ask if DEEP_MODEL else ask_ollama,
                                    INFERENCE_SETTINGS.context, MAX_OUTPUT_CHARS)
@@ -2288,7 +2288,7 @@ async def botstatus(interaction: discord.Interaction):
 
     await interaction.response.send_message(
         f"Dodgy Dave {DAVE_VERSION} is online. "
-        f"Model: `{OLLAMA_MODEL}` | Deep: `{DEEP_MODEL or OLLAMA_MODEL}` | "
+        f"Conversation: `{OLLAMA_MODEL}` | Resident partner: `{DEEP_MODEL or 'none'}` | "
         f"Context: {INFERENCE_SETTINGS.context} tokens | "
         f"Timeout: {INFERENCE_SETTINGS.timeout}s | "
         f"Parallel: {INFERENCE_SETTINGS.concurrency} | "

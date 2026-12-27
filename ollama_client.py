@@ -383,6 +383,7 @@ class OllamaClient:
                 await asyncio.wait_for(self._slots.acquire(), config.queue_timeout)
                 acquired = True
             except TimeoutError:
+                self.queue_rejections += 1
                 raise InferenceError("busy") from None
 
             num_predict = fit_prediction(messages, config.context, num_predict)
@@ -484,6 +485,7 @@ class OllamaClient:
                 await asyncio.wait_for(self._slots.acquire(), config.queue_timeout)
                 acquired = True
             except TimeoutError:
+                self.queue_rejections += 1
                 raise InferenceError("busy") from None
             async with asyncio.timeout(config.timeout):
                 for attempt in range(2):

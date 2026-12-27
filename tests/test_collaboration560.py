@@ -132,3 +132,11 @@ class CollaborationTests(unittest.IsolatedAsyncioTestCase):
                 await b.on_message(msg)
                 self.assertEqual(ask.await_count,1)
                 self.assertIn("Which answer",b.deliver.call_args.args[2])
+
+    async def test_research_text_keeps_nemotron_lead(self):
+        import bot
+        async def research(_client,_session,question,ask,*_):
+            return await ask([{"role":"user","content":question}])
+        with patch.object(bot,"OLLAMA_MODEL",NEMOTRON),patch.object(bot,"DEEP_MODEL",QWEN),patch.object(bot.bot,"session",object()),patch.object(bot,"research_response",research),patch.object(bot,"ask_ollama",AsyncMock(return_value="answer")) as ask:
+            self.assertEqual(await bot.research_answer("Compare aircraft"),"answer")
+            self.assertEqual(ask.call_args.kwargs["model"],NEMOTRON)
