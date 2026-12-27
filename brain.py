@@ -200,6 +200,22 @@ def selfie_requested(text):
 
 
 
+def ogre_gag_requested(text):
+    """Recognise the paired meme clauses, not ordinary Shrek questions."""
+    value = plain(unicodedata.normalize("NFKC", text)).casefold()
+    if re.match(r"^(?:remember|translate|decode|encode)\b", value):
+        return False
+    value = re.sub(r"[^a-z0-9]+", "", value).replace("shreck", "shrek")
+    def clause(word):
+        return rf"(?:shrek(?:is|iz|s)?{word}|(?:is|iz)shrek{word})"
+    return bool(
+        re.search(clause("love") + r"(?:and)?" + clause("life"), value)
+        or re.search(clause("life") + r"(?:and)?" + clause("love"), value)
+        or re.search(clause("love") + r"andlife", value)
+        or re.search(clause("life") + r"andlove", value)
+    )
+
+
 def corner_photo_requested(text):
     """Only explicit requests for Dave's fictional corner comedy photograph."""
     value=plain(text).casefold().replace("’","'").strip(" .!?")

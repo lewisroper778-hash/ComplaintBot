@@ -28,3 +28,14 @@ explicitly identifies the premise as a joke, not a real service, and does not
 solicit anyone, send prices or contact details, infer or save personal information.
 The original filename is packaged in the container and recognisable as approved
 fictional artwork. No model or external image request is made at runtime.
+
+The revised corner photograph uses a more theatrical nightlife outfit and pose,
+still fully clothed, with the same fictional comedy sign.
+
+## Ogre gag
+
+The paired "Shrek is love, Shrek is life" meme (including case, punctuation,
+spacing, question forms and common spelling variants) receives exactly
+"It’s all ogre now 😉". The fixed response uses neither inference nor memory
+storage, and respects the human-to-human reply gate. Translation and conversion
+requests retain their own routes.
