@@ -62,6 +62,54 @@ class PendingMedia:
         self.clear(key)
         return kind,attachment,question,private
 
+class RecentVisualContext:
+    """Short-lived, same-speaker text only. Never store image bytes or private results."""
+    def __init__(self, clock=time.monotonic, ttl=300):
+        self.clock = clock
+        self.ttl = ttl
+        self.items = OrderedDict()
+
+    def prune(self):
+        now = self.clock()
+        for key, (expires, _, _) in list(self.items.items()):
+            if expires <= now:
+                self.items.pop(key, None)
+
+    def clear(self, key):
+        self.items.pop(key, None)
+
+    def set(self, key, question, answer):
+        from adaptive import safe_turn
+        self.clear(key)
+        self.prune()
+        if not safe_turn(question) or not safe_turn(answer):
+            return False
+        self.items[key] = (self.clock() + self.ttl, question[:500], answer[:1900])
+        while len(self.items) > 64:
+            self.items.popitem(last=False)
+        return True
+
+    def get(self, key):
+        self.prune()
+        item = self.items.get(key)
+        return item[1:] if item else None
+
+
+def visual_followup(text, previous=None, reference=""):
+    """Explicit image review or an immediate visual-specific follow-up, not arbitrary chat."""
+    value = clean(text)
+    target = re.search(r"\b(?:image|photo(?:graph)?|picture|screenshot|visual (?:analysis|identification)|aircraft identification|what you saw|what you can see)\b", value, re.I)
+    follow = re.search(r"\b(?:double[- ]check|recheck|review|verify|reconsider|correct|sure|certain|confirm|earlier|previous|your (?:answer|description|identification)|that|this|it|again)\b", value, re.I)
+    if target and follow:
+        return True
+    if not previous:
+        return False
+    if reference and (reference in previous[1] or previous[1] in reference):
+        return True
+    return bool(re.search(r"\b(?:double[- ]check|recheck|verify|are you (?:sure|certain))\b", value, re.I)
+                and re.search(r"\b(?:registration|aircraft|airport|engine|livery|colour|color|model|identification|visible|text)\b", value, re.I))
+
+
 class MediaReply(str):
     def __new__(cls, text, model):
         obj = super().__new__(cls, text)
