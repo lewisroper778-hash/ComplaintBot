@@ -87,6 +87,22 @@ def character_media(kind):
     return None, None
 
 
+def rotating_selfie(index):
+    """Cycle through the approved photos; an invalid explicit override stays invalid."""
+    first, first_name = character_media("selfie")
+    if first is None:
+        return None, None
+    candidates = [(first, first_name)]
+    for name in ("Dave_Selfie_Street.jpg", "Dave_Selfie_Airport.jpg"):
+        asset = CHARACTER_MEDIA_DIR / name
+        try:
+            if asset.is_file() and 0 < asset.stat().st_size <= 8 * 1024 * 1024 and asset.resolve() != first.resolve():
+                candidates.append((asset,name))
+        except OSError:
+            continue
+    return candidates[index % len(candidates)]
+
+
 # --------------------------------------------------
 # CONFIGURATION
 # --------------------------------------------------
@@ -185,6 +201,7 @@ class DodgyDaveBot(commands.Bot):
         self.pending_chat = set()
         self.queue_rejections = 0
         self.local_reasoning_count = 0
+        self.selfie_index = 0
         self.reply_owners = OrderedDict()
         self.started_at = time.monotonic()
         self.reminder_task = None
@@ -930,13 +947,19 @@ class DodgyDaveBot(commands.Bot):
                     wants_wave = wave_video_requested(content)
                     if wants_selfie or wants_gift_photo or wants_wave:
                         kind = "wave" if wants_wave else "selfie" if wants_selfie else "present"
-                        character_attachment, attachment_filename = character_media(kind)
+                        if kind == "selfie":
+                            character_attachment, attachment_filename = rotating_selfie(self.selfie_index)
+                            if character_attachment:
+                                self.selfie_index += 1
+                        else:
+                            character_attachment, attachment_filename = character_media(kind)
                         if wants_wave:
                             store_exchange = False
                             reply = ("Iye mush, I'm a real bot, not a human! Here's my AI-generated character giving you a wave. 👋"
                                      if character_attachment else
                                      "I'm real as a bot, mush, not a human. My AI-generated waving clip isn't installed just yet.")
                         elif wants_selfie:
+                            store_exchange = False
                             reply = ("Here's my fictional character's selfie — looking sharp, obviously!"
                                      if character_attachment else f"My fictional appearance is {CANON.appearance}. My selfie file isn't installed just yet.")
                         else:

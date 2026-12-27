@@ -253,6 +253,17 @@ def _configured_signature(path, mtime_ns, size):
 
 
 def _configured_refs():
+    # The two new packaged character artworks are fixed references, not face recognition.
+    for name in ("Dave_Selfie_Street.jpg", "Dave_Selfie_Airport.jpg"):
+        try:
+            path = Path(__file__).resolve().parent / "character_assets" / name
+            stat = path.stat()
+            if path.is_file() and 0 < stat.st_size <= MAX_BYTES:
+                sig = _configured_signature(str(path), stat.st_mtime_ns, stat.st_size)
+                if sig:
+                    yield sig
+        except OSError:
+            continue
     # Additional images can only be approved by the operator, never by chat.
     for var, default in (("DAVE_SELFIE_PATH", "/data/Dave_Selfie.png"),
                          ("DAVE_PRESENT_PATH", "/data/Dave_Christmas_Present.png"),
@@ -293,3 +304,4 @@ def identity_question(question):
         r"|(?:are you|is dave) (?:in )?(?:this|that) (?:photo|picture|image|screenshot)"
         r"|(?:do you|can you) recogni[sz]e (?:yourself|this photo)|(?:this|that) (?:is|looks like) (?:you|dave)(?: right)?"
         r"|(?:this|that) (?:you|him|dave)|does (?:this|that) look like (?:you|him|dave))", q))
+

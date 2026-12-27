@@ -14,3 +14,13 @@ conversion request or a binary/hex/base64 fenced code block for ambiguous data.
 Decoded output stays literal and isolated from model inference and saved memory.
 Translation remains an explicit request so ordinary multilingual chat is not
 translated without being asked. No database migration or additional model.
+
+## Rotating fictional selfies
+
+The existing selfie stays first. Two new AI-generated portraits of Dave in
+different outfits and settings (UK street and airport café) are bundled in the
+Docker image. Explicit normal selfie requests, including "send me another
+selfie", cycle through all three without invoking a model. The cycle restarts
+when Dave restarts. An existing operator-supplied valid selfie remains the first
+photo; invalid explicit paths do not silently fall back. New portraits are
+recognised as approved fictional artwork, not as real-person identification.
