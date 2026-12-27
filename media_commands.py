@@ -11,6 +11,7 @@ from ollama_client import InferenceError, fit_prediction, OllamaClient
 from public_web import fetch_public_text, WebError
 from adaptive import available_mib
 from chat_policy import SYSTEM_PROMPT
+from collaboration_brain import review_image
 from calculator import chat_calculation
 from companion import utility
 from brain import local_reasoning, screenshot_caption_mode, screenshot_echo, screenshot_family_reply
@@ -164,8 +165,12 @@ def register(bot, ask, identity, channel_id):
                         await vision_resource_check(model)
                         encoded = await asyncio.to_thread(prepare_image, raw)
                         reply = await bot.ai.describe_image(bot.session, model, encoded, question)
+                        models = [model]
+                        if isinstance(bot.ai, OllamaClient):
+                            reply, models, status = await review_image(bot.ai, bot.session, model, encoded, question, reply, available_mib)
+                            bot.collaboration_status = status
                         if hasattr(interaction, "_dave_media_model"):
-                            interaction._dave_media_model = model
+                            interaction._dave_media_model = " → ".join(models)
                     except (MediaError, InferenceError):
                         pass  # OCR remains available without another vision model.
                 if not reply and nonpersonal and bot.cloud.enabled:
