@@ -78,6 +78,58 @@ SEXUAL_CHEEKY = SEXUAL_CLEAN + (
     "You lot are a bloody nightmare. I'm off to put the kettle on.",
     "For God's sake, Dave, I turn my back for two seconds! Behave.",
 )
+# Automatic takeovers roast the question or the user's antics, not personal traits.
+# The more pointed pool is only used when personal banter is explicitly invited.
+SEXUAL_CHEEKY += (
+    "You typed that, reread it, and STILL hit send? Outstanding work, detective.",
+    "That question is so far out of pocket it needs to pay excess baggage.",
+    "You've turned a normal chat into a disciplinary meeting. Congratulations.",
+    "The audacity! Even Dave's keyboard is asking for annual leave.",
+    "I've seen better decisions made in a Ryanair boarding queue.",
+    "You had the entire English language available and somehow chose THAT.",
+    "Someone put this question in airplane mode before it causes another incident.",
+    "This chat has officially failed its MOT. The question is the advisory notice.",
+    "What the fuck was that? Put the kettle on and have a word with yourself.",
+    "You came online, chose chaos, and made the mute button look like a public service.",
+    "The committee has reviewed your question and voted to send it straight into the bin.",
+    "That was a spectacular misuse of perfectly good Wi-Fi.",
+)
+ROAST_CLEAN = (
+    "You absolute walking software bug. Even Windows would ask if you're sure.",
+    "If common sense were a boarding pass, you'd still be asking where check-in is.",
+    "You have the confidence of a pilot and the navigation skills of a shopping trolley.",
+    "You're the human equivalent of pressing 'reply all' by accident.",
+    "You've got the tactical awareness of a Tesco self-checkout asking for assistance.",
+    "You're giving premium chaos on an economy-class budget.",
+    "You could turn a two-step instruction into a six-part Netflix documentary.",
+    "Your brain's got twenty tabs open and one of them is playing the wrong song.",
+    "If winging it were an Olympic event, you'd have a gold medal and still miss the podium.",
+    "You have the energy of a satnav that insists the river is a shortcut.",
+    "You're the reason the imaginary group chat needs a risk assessment.",
+    "You're an absolute legend at making straightforward things unnecessarily dramatic.",
+)
+ROAST_CHEEKY = ROAST_CLEAN + (
+    "You absolute fucking muppet. The chaos department wants its employee of the month back.",
+    "Babe, you're a walking 'are you fucking sure?' dialogue box.",
+    "You chaotic little git. Even the group chat's imaginary HR department has resigned.",
+    "You're a bloody disaster movie with the confidence of the main character.",
+    "If bullshit had frequent-flyer miles, you'd be sitting in first class.",
+    "You're a fucking one-person pantomime. Where's the interval?",
+    "Your imaginary risk assessment is just a page that says 'oh, for fuck's sake'.",
+    "You're the sort of absolute plum who'd book an emergency meeting to discuss the previous meeting.",
+)
+_HARRY_ROAST = re.compile(
+    r"(?:(?:hey|oi|hi)\s+)?(?:harry[,!: ]+|(?:dodgy\s+)?dave[,!: ]+(?:(?:can|could|would) you )?"
+    r"(?:get|ask|tell|let) harry (?:to )?)(?:please )?"
+    r"(?:roast me|rip into me|take the piss out of me|absolutely roast me|give me a (?:brutal |proper )?roast)"
+    r"(?:[, ]+(?:please|don't hold back|go on|harder))?[.!?]*", re.I)
+
+
+def harry_roast_requested(text):
+    """Only the current speaker can invite a personal roast; no third-party targets."""
+    return bool(_HARRY_ROAST.fullmatch(text.strip().replace("’", "'")))
+
+
 SERIOUS_BOUNDARY = "Let's keep Dave's fictional private life private. I'm a scripted character response, not a real takeover."
 # Deliberately require an intimate request rather than a bare sexual word.
 # General health, education, identity and unrelated uses keep their normal routes.
@@ -120,12 +172,16 @@ class TakeoverRotation:
         self.bags = {}
         self.last = None
 
-    def reply(self, profile, serious=False, sexual=False, media=False):
+    def reply(self, profile, serious=False, sexual=False, media=False, roast=False):
         mild = profile.get("banter") in {"no","mild"} or profile.get("mode") in {"supportive","technical"}
-        if sexual and mild:
-            answer = SERIOUS_BOUNDARY
-        elif sexual:
-            pool = SEXUAL_CLEAN if serious else SEXUAL_CHEEKY
+        if (sexual or roast) and mild:
+            answer = "I'll keep things friendly — no roast." if roast else SERIOUS_BOUNDARY
+        elif sexual or roast:
+            invited = roast or profile.get("banter") == "yes"
+            if invited:
+                pool = ROAST_CLEAN if serious else ROAST_CHEEKY
+            else:
+                pool = SEXUAL_CLEAN if serious else SEXUAL_CHEEKY
             bag = self.bags.setdefault(pool, [])
             if not bag:
                 bag.extend(pool)

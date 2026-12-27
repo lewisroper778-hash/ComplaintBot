@@ -247,6 +247,24 @@ def ogre_gag_requested(text):
     )
 
 
+RONNIE_PICKERING_REPLY = "DO YOU KNOW WHO I AM?! IM RONNIE FUCKING PICKERING!"
+MUFFIN_MAN_REPLY = "THE MUFFIN MAN"
+
+
+def meme_catchphrase(text):
+    """Recognise short, standalone meme questions, not incidental mentions."""
+    value = plain(unicodedata.normalize("NFKC", text)).casefold().replace("’", "'")
+    value = re.sub(r"[,!?]+", " ", value).strip(" .")
+    value = " ".join(value.split())
+    value = re.sub(r" (?:dodgy )?dave$", "", value)
+    value = re.sub(r"^(?:please |hey |oi )+", "", value)
+    if re.fullmatch(r"(?:(?:do|d'|did) you know (?:who )?|(?:have you|you ever) heard of |who(?:'s| is) |you know )ronnie pi[ck]+ering(?: is)?", value):
+        return RONNIE_PICKERING_REPLY
+    if re.fullmatch(r"(?:(?:do|d'|did) you know (?:who )?|(?:have you|you ever) heard of |who(?:'s| is) |you know )(?:the )?muffin man(?: is)?", value):
+        return MUFFIN_MAN_REPLY
+    return None
+
+
 def corner_photo_requested(text):
     """Only explicit requests for Dave's fictional corner comedy photograph."""
     value=plain(text).casefold().replace("’","'").strip(" .!?")

@@ -11,7 +11,7 @@ from contextlib import suppress, asynccontextmanager
 from collections import defaultdict, OrderedDict
 
 from cloud_client import FreeCloud, prefer_cloud
-from harry_takeover import triggered as harry_trigger, without_suffix as harry_untag, tagged_entries, tagged_preferences, takeover_reply, adam_target, tom_target, invited_flirting, SignoffRotation, TakeoverRotation, TAKEOVER_PREFIX, sexual_takeover_requested
+from harry_takeover import triggered as harry_trigger, without_suffix as harry_untag, tagged_entries, tagged_preferences, takeover_reply, adam_target, tom_target, invited_flirting, SignoffRotation, TakeoverRotation, TAKEOVER_PREFIX, sexual_takeover_requested, harry_roast_requested
 from runtime_guard import RuntimeMonitor, route_question, code_check, arithmetic_discrepancies, project_request, paused_topic, attachment_guidance
 from adaptive import deep_requested, deep_allowed, safe_memory, safe_turn, group_context, available_mib, host_available_mib
 from operations import DAVE_VERSION, AdminDashboard, backup_database, minecraft_status
@@ -23,7 +23,7 @@ from social_links import social_preview
 from entertainment import ConversationGames, GroupQuiz
 from mentions import ExplicitMentions, parse_request
 from brain import (DaveIdentity, CANON, character_lore_topic, local_reasoning, reasoning_instruction,
-                   referential_followup, joke_request, quick_joke, selfie_requested, gift_photo_requested, wave_video_requested, song_requested, corner_photo_requested, ogre_gag_requested, couples_photo_requested)
+                   referential_followup, joke_request, quick_joke, selfie_requested, gift_photo_requested, wave_video_requested, song_requested, corner_photo_requested, ogre_gag_requested, couples_photo_requested, meme_catchphrase)
 from long_writing import writing_request, write_to_length
 from joke_library import JokeRotation
 from photo_gallery import EXTRA_SELFIES, COUPLES, PhotoRotation
@@ -213,6 +213,7 @@ class DodgyDaveBot(commands.Bot):
         self.joke_rotation = JokeRotation()
         self.signoff_rotation = SignoffRotation()
         self.takeover_rotation = TakeoverRotation()
+        self.takeover_boundaries = OrderedDict()
         self.group_quiz = GroupQuiz()
         self.research_presentation = ResearchPresentation()
         self.explicit_mentions = ExplicitMentions()
@@ -747,7 +748,7 @@ class DodgyDaveBot(commands.Bot):
         # High-confidence standalone encoded data is itself a direct request in Dave's channel.
         auto_decoded = auto_decode_text(content) if not getattr(message,"attachments",None) else None
         if ADDRESS_ONLY:
-            if not (named or mentioned or reply_to_dave or images or harry_trigger(content) or auto_decoded or ogre_gag_requested(content)):
+            if not (named or mentioned or reply_to_dave or images or harry_trigger(content) or auto_decoded or ogre_gag_requested(content) or (not getattr(message,"attachments",None) and (meme_catchphrase(content) or harry_roast_requested(content)))):
                 if media_enabled("DAVE_SPONTANEOUS"):
                     key=(message.channel.id,message.author.id)
                     if stop_banter_reply(content):
@@ -807,8 +808,10 @@ class DodgyDaveBot(commands.Bot):
             and len(content)<=MAX_INPUT_CHARS and not getattr(message,"attachments",None)
             and not re.search(r"\b(?:privately|dm me|private message)\b",content,re.I)) else None
         ogre_gag = binary_result is None and translation is None and adult_kind is None and ogre_gag_requested(content)
+        meme_answer = meme_catchphrase(content) if binary_result is None and translation is None and adult_kind is None and not getattr(message,"attachments",None) else None
         morning_choice = greeting_choice(content)
         harry_cameo = harry_trigger(content)
+        harry_roast = binary_result is None and translation is None and adult_kind is None and not getattr(message,"attachments",None) and harry_roast_requested(content)
         sexual_takeover = (binary_result is None and translation is None and
             sexual_takeover_requested(content, adult_kind, bool(top_bottom_reply(content, {}, PERSONALITY))))
         memory_choice = memory_control(content) or (memory_control(harry_untag(content)) if harry_cameo else None)
@@ -820,12 +823,20 @@ class DodgyDaveBot(commands.Bot):
         research_requested,research_query = explicit_research(content)
         phrase_choice = phrase_request(content)
         boundary_reply = stop_banter_reply(content) or (stop_banter_reply(harry_untag(content)) if harry_cameo else None)
+        if boundary_reply or style_choice == ("banter","no"):
+            # Keep a bounded per-speaker session boundary even when memory is off.
+            self.takeover_boundaries[user_key] = True
+            self.takeover_boundaries.move_to_end(user_key)
+            if len(self.takeover_boundaries) > 4096:
+                self.takeover_boundaries.popitem(last=False)
+        elif style_choice == ("banter","yes"):
+            self.takeover_boundaries.pop(user_key, None)
         if boundary_reply:
             self.spontaneous.set(user_key, False)
             await asyncio.to_thread(self.memory.set_spontaneous,user_key,False)
         mention_request = parse_request(content, self.user.id if self.user else 0)
         stopping_mentions = mention_request and mention_request[0] == "stop"
-        if wait > 0 and binary_result is None and translation is None and not bare_disagreement and not ogre_gag and not long_write and not selfie_requested(content) and not couples_photo_requested(content) and not joke_request(content) and not harry_cameo and not sexual_takeover and boundary_reply is None and not stopping_mentions and not phrase_choice and morning_choice is None and memory_choice is None and feedback is None and not retry_choice and not followup(content) and not message.reference and not style_choice and not review_choice and not friendship_remove and not research_requested and not explicit_save(content) and not memory_request(content) and not recall_label(clean_memory_text(content)):
+        if wait > 0 and binary_result is None and translation is None and not bare_disagreement and not ogre_gag and meme_answer is None and not long_write and not selfie_requested(content) and not couples_photo_requested(content) and not joke_request(content) and not harry_cameo and not sexual_takeover and not harry_roast and boundary_reply is None and not stopping_mentions and not phrase_choice and morning_choice is None and memory_choice is None and feedback is None and not retry_choice and not followup(content) and not message.reference and not style_choice and not review_choice and not friendship_remove and not research_requested and not explicit_save(content) and not memory_request(content) and not recall_label(clean_memory_text(content)):
             if re.match(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave(?:[,!: ]|$)", message.content, re.I):
                 await message.reply("Give me a second between new questions, or reply to my answer to continue.",
                                     mention_author=False, allowed_mentions=discord.AllowedMentions.none())
@@ -862,7 +873,7 @@ class DodgyDaveBot(commands.Bot):
 
             # Users see the privacy terms at entry; no unsolicited recording/memory notice.
             # A persisted opt-out is never overridden, and DAVE_AUTO_PROFILE=false still disables enrolment.
-            if memory_choice is None and binary_result is None and translation is None and adult_kind is None and not bare_disagreement and not ogre_gag:
+            if memory_choice is None and binary_result is None and translation is None and adult_kind is None and not bare_disagreement and not ogre_gag and meme_answer is None and not harry_roast and not sexual_takeover:
                 await asyncio.to_thread(self.memory.enroll_under_terms,user_key)
             preview = None
             turn_started = time.monotonic()
@@ -966,12 +977,14 @@ class DodgyDaveBot(commands.Bot):
                     self.monitor.record(user_key,"local translation"," → ".join([model]+reviewed_models),time.monotonic()-turn_started)
                     self.chat_replies += 1
                     return
-                if reply is None and sexual_takeover and memory_choice is None:
+                if reply is None and (sexual_takeover or harry_roast) and memory_choice is None:
                     # Do not store, forward, analyse attachments or pass intimate questions to AI.
                     profile = await asyncio.to_thread(self.memory.facts,user_key)
+                    if user_key in self.takeover_boundaries or serious_context(content, ()):
+                        profile = {**profile, "banter":"no"}
                     answer = self.takeover_rotation.reply(profile,
-                        serious=serious_context(content, ()) or PERSONALITY.swearing < 40,
-                        sexual=True, media=adult_kind == "media")
+                        serious=PERSONALITY.swearing < 40,
+                        sexual=sexual_takeover, media=adult_kind == "media", roast=harry_roast)
                     await self.deliver(message,user_key,answer,preview)
                     self.monitor.record(user_key,"scripted ChatGPT takeover","deterministic",time.monotonic()-turn_started)
                     self.chat_replies += 1
@@ -992,6 +1005,11 @@ class DodgyDaveBot(commands.Bot):
                                                       num_predict=550,model=model)
                     await self.deliver(message,user_key,ADULT_PREFIX+" "+answer,preview)
                     self.monitor.record(user_key,"adult discussion",model,time.monotonic()-turn_started)
+                    self.chat_replies += 1
+                    return
+                if reply is None and meme_answer is not None:
+                    await self.deliver(message,user_key,meme_answer)
+                    self.monitor.record(user_key,"meme catchphrase","deterministic",time.monotonic()-turn_started)
                     self.chat_replies += 1
                     return
                 if reply is None and ogre_gag:
