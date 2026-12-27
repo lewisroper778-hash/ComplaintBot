@@ -34,8 +34,8 @@ def style_request(text):
         ("mode","supportive",r"(?:be|stay) supportive(?: from now on)?"),
         ("mode","auto",r"(?:go back to|use) your normal (?:style|personality)(?: from now on)?"),
         ("banter","no",r"(?:stop (?:roasting|teasing) me|don't (?:roast|tease) me) (?:anymore|from now on)"),
-        ("banter","no",r"(?:stop calling me daddy|don't call me daddy|no more okay,? daddy)(?: please)?"),
-        ("banter","yes",r"you can (?:roast|tease) me again"),
+        ("banter","no",r"(?:stop calling me daddy|don't call me daddy|no more okay,? daddy|stop flirting(?: with me)?|don't flirt with me|no more flirting|stop (?:the )?sign[ -]?offs)(?: please)?"),
+        ("banter","yes",r"you can (?:(?:roast|tease) me again|(?:flirt with me|use the sign[ -]?offs)(?: again)?)"),
         ("communication_style","Detailed explanations when requested",r"(?:give me|use) more detailed (?:answers|explanations)(?: from now on)?"),
         ("communication_style","Plain language, explain jargon",r"(?:use plain (?:english|language)|explain things in simple terms)(?: from now on)?"),
     )

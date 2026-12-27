@@ -54,3 +54,13 @@ hand-written punchlines.
 
 Invited adult banter also uses a more natural, cheeky non-graphic tone in the
 existing local adult discussion route, without changing private-information protections.
+
+## Rotating account-specific banter
+
+Adam receives one of 32 rotating comedic sign-offs at the end of ordinary
+responses, instead of the old per-sentence suffix. Tom (username thomaswilk,
+or configured numeric DAVE_TOM_USER_ID) receives one of 16 playful non-graphic
+flirty sign-offs in casual chat when he invites it or has opted into banter.
+Both cycles avoid immediate repetition, leave code/URLs and specialist
+responses untouched, and respect stop requests and existing personal preferences.
+No model calls or database migration are required.

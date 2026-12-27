@@ -11,7 +11,7 @@ from contextlib import suppress, asynccontextmanager
 from collections import defaultdict, OrderedDict
 
 from cloud_client import FreeCloud, prefer_cloud
-from harry_takeover import triggered as harry_trigger, without_suffix as harry_untag, tagged_entries, tagged_preferences, takeover_reply, adam_target, adam_signoff
+from harry_takeover import triggered as harry_trigger, without_suffix as harry_untag, tagged_entries, tagged_preferences, takeover_reply, adam_target, tom_target, invited_flirting, SignoffRotation
 from runtime_guard import RuntimeMonitor, route_question, code_check, arithmetic_discrepancies, project_request, paused_topic, attachment_guidance
 from adaptive import deep_requested, deep_allowed, safe_memory, safe_turn, group_context, available_mib, host_available_mib
 from operations import DAVE_VERSION, AdminDashboard, backup_database, minecraft_status
@@ -201,6 +201,7 @@ class DodgyDaveBot(commands.Bot):
         self.research = ResearchClient(RESEARCH_SETTINGS)
         self.games = ConversationGames()
         self.joke_rotation = JokeRotation()
+        self.signoff_rotation = SignoffRotation()
         self.group_quiz = GroupQuiz()
         self.research_presentation = ResearchPresentation()
         self.explicit_mentions = ExplicitMentions()
@@ -1746,18 +1747,35 @@ class DodgyDaveBot(commands.Bot):
                         reply += "\n**Independent arithmetic check found a discrepancy:**\n" + "\n".join(discrepancies)
                 if route == "local fallback":
                     reply += "\n*(Free cloud unavailable for this request; answered locally.)*"
-                # Adam's fictional running joke is presentation only. Never alter privacy,
-                # administrative, serious or Harry takeover replies, nor source receipts.
-                if (adam_target(message.author,os.getenv("DAVE_ADAM_USER_ID","").strip(),
-                                os.getenv("DAVE_ADAM_USERNAME","adamtheduke_").strip())
-                    and store_exchange and not harry_cameo and not memory_choice
+                # Rotate one fictional sign-off per ordinary response, never a
+                # per-sentence alteration. Exact account matching; no display-name targeting.
+                is_adam = adam_target(message.author,os.getenv("DAVE_ADAM_USER_ID","").strip(),
+                                      os.getenv("DAVE_ADAM_USERNAME","adamtheduke_").strip())
+                is_tom = tom_target(message.author,os.getenv("DAVE_TOM_USER_ID","").strip(),
+                                    os.getenv("DAVE_TOM_USERNAME","thomaswilk").strip())
+                who = "adam" if is_adam else "tom" if is_tom else None
+                if who and style_choice in {("banter","yes"),("banter","no")}:
+                    self.signoff_rotation.set_blocked(who,style_choice==("banter","no"))
+                if who and boundary_reply:
+                    self.signoff_rotation.set_blocked(who,True)
+                if (who and store_exchange and not harry_cameo and not memory_choice
                     and not review_choice and not phrase_choice and not style_choice
                     and not serious_context(content, ()) and not boundary_reply
+                    and not explicit_save(content) and not memory_request(content)
+                    and not character_attachment
                     and route not in {"research", "media or webpage", "visual follow-up"}
                     and not source_followup(content)):
-                    adam_profile = await asyncio.to_thread(self.memory.facts,user_key)
-                    if adam_profile.get("banter") not in {"no","mild"} and adam_profile.get("mode") != "supportive":
-                        reply = adam_signoff(reply)
+                    signoff_profile = await asyncio.to_thread(self.memory.facts,user_key)
+                    recent_signoff = await asyncio.to_thread(self.memory.recent,user_key,4)
+                    recent_signoff_users = [m["content"] for m in recent_signoff if m["role"] == "user"]
+                    if not serious_context(content,recent_signoff_users) and signoff_profile.get("banter") not in {"no","mild"} and signoff_profile.get("mode") not in {"supportive","technical"}:
+                        if is_adam:
+                            reply = self.signoff_rotation.decorate("adam",reply)
+                        elif (chat_policy(content).intent == "chat" and
+                              (signoff_profile.get("banter")=="yes" or invited_flirting(content))):
+                            # A third party cannot opt Tom into flirting. His own
+                            # explicit invitation or existing banter preference is required.
+                            reply = self.signoff_rotation.decorate("tom",reply)
                 if character_attachment:
                     attachment = discord.File(str(character_attachment), filename=attachment_filename)
                     try:

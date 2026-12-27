@@ -70,29 +70,71 @@ def adam_target(author, configured_id="", username="adamtheduke_"):
     return str(getattr(author,"name","")).casefold() == username.casefold()
 
 
-def adam_signoff(text):
-    """Decorate ordinary prose without changing numbers, source URLs or code."""
-    def decorate(line):
-        if not line.strip() or re.search(r"https?://|^\s*(?:Sources:|\[\d+\]|\|)|`",line,re.I):
-            return line
-        # Decimal points have no following whitespace; do not split £1.10.
-        parts = re.split(r"(?<=[.!?])(?=\s|$)",line)
-        result=[]
-        for part in parts:
-            if not part.strip():
-                result.append(part)
-                continue
-            if END.search(part):
-                result.append(part)
-                continue
-            # Preserve inline Markdown closing delimiters and whitespace.
-            core = part.rstrip()
-            tail = part[len(core):]
-            if not re.search(r"\w",core):
-                result.append(part)
-                continue
-            result.append(core.rstrip(".!?") + ", Okay, Daddy." + tail)
-        return "".join(result)
-    chunks = re.split(r"(```[\s\S]*?(?:```|$))",text)
-    return "".join(chunk if i%2 else "\n".join(decorate(line) for line in chunk.split("\n"))
-                   for i,chunk in enumerate(chunks))
+ADAM_SIGNOFFS = (
+    "Okay, Daddy.", "UwU ✨", "As you wish, Your Majesty.", "Slay, Captain.",
+    "Yass queen! 👑", "Certified yapper approved.", "Ten-four, princess.",
+    "Love that journey for you.", "Okey dokey, drama llama.", "Meow, respectfully.",
+    "Your royal nonsense has been processed.", "Consider yourself officially bamboozled.",
+    "Roger that, chaos coordinator.", "Serving facts and absolutely no dignity.",
+    "You're welcome, Your Royal Highness.", "Pookie protocol activated.",
+    "And that's on periodt.", "Signed, sealed, and mildly unhinged.",
+    "Wink wonk 😉", "Beep boop, bestie.", "Sincerely, the Ministry of Sass.",
+    "Go forth and be iconic.", "The council of nonsense approves.",
+    "That's showbiz, babes.", "Mic drop. 🎤", "The drama is complimentary.",
+    "Over and out, superstar.", "Aww, bless your cotton socks.",
+    "Dave has left the building (emotionally).", "Absolutely scandalous. 💅",
+    "Your wish is my questionable command.", "Ta-ra, troublemaker!",
+)
+
+TOM_SIGNOFFS = (
+    "Alright, handsome 😉", "Careful, charm levels are off the charts.",
+    "That's a cheeky wink from Dave. 😉", "Behave yourself, you charmer.",
+    "Ten out of ten for the banter, gorgeous.", "A little wink for good measure. 😉",
+    "Someone get the flirting department a cup of tea.", "You absolute charmer.",
+    "Smooth as a freshly polished runway. 😉", "Flirt level: cleared for take-off.",
+    "Well, hello, trouble. 😉", "Save some charisma for the rest of us.",
+    "That was positively charming.", "Dave's fictional wink has entered the chat.",
+    "A touch of charm, a whole lot of nonsense. 😉", "Someone call the charisma police.",
+)
+
+def tom_target(author, configured_id="", username="thomaswilk"):
+    return adam_target(author, configured_id, username)
+
+def invited_flirting(text):
+    value = re.sub(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave[,!: ]+\s*", "", text.strip(), flags=re.I)
+    return bool(re.fullmatch(
+        r"(?:please\s+)?(?:(?:can|could|would) you )?(?:flirt with me|chat me up|give me (?:a )?(?:cheeky |flirty )?(?:pick[- ]?up line|compliment))(?: please)?[.!?]*",
+        value,re.I))
+
+def append_signoff(text, suffix):
+    """One separate line per ordinary reply; never modify code, data or URLs."""
+    if not text.strip() or re.search(r"https?://|^\s*(?:Sources:|\[\d+\]|\|)|`",text,re.I|re.M):
+        return text
+    if any(text.rstrip().endswith(s) for s in ADAM_SIGNOFFS + TOM_SIGNOFFS):
+        return text
+    return text.rstrip() + "\n\n" + suffix
+
+def adam_signoff(text, suffix=ADAM_SIGNOFFS[0]):
+    return append_signoff(text,suffix)
+
+class SignoffRotation:
+    """Separate fixed cycles; opt-out before decoration, no sensitive storage."""
+    def __init__(self):
+        self.indices = {"adam": 0, "tom": 0}
+        self.blocked = set()
+
+    def set_blocked(self, who, blocked):
+        if blocked:
+            self.blocked.add(who)
+        else:
+            self.blocked.discard(who)
+
+    def decorate(self, who, text):
+        if who in self.blocked:
+            return text
+        pool = ADAM_SIGNOFFS if who == "adam" else TOM_SIGNOFFS
+        index = self.indices[who]
+        result = append_signoff(text,pool[index])
+        if result != text:
+            self.indices[who] = (index + 1) % len(pool)
+        return result
