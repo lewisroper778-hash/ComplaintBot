@@ -196,26 +196,60 @@ def chat_calculation(text):
 
 
 
-_BINARY_REQUEST = re.compile(
-    r"^(?:(?:hey|hi|oi)\s+)?(?:dave[,!: ]+)?(?:please\s+)?(?:"
-    r"(?:convert|translate)\s+(?:this\s+)?binary\s+(?:in)?to\s+(?:plain\s+)?text"
-    r"|decode\s+(?:this\s+)?binary(?:\s+(?:in)?to\s+text)?|binary\s+(?:in)?to\s+text"
-    r")\b[\s:,.!?-]*", re.I
-)
+# Match explicit conversion instructions, or a natural question with a
+# byte sequence and a clear "in text" suffix. Never infer from ordinary maths.
+_CONVERSION_START = r"(?:^|[,.!?]\s+|\b(?:dodgy\s+)?dave[,!: ]+)"
+_CONVERSION_VERB = r"(?:(?:hey|hi|oi)\s+)?(?:dave[,!: ]+)?(?:please\s+)?(?:(?:can|could|would) you\s+)?"
+def _conversion_pattern(encoding):
+    return re.compile(
+        _CONVERSION_START + _CONVERSION_VERB + r"(?:"
+        r"(?:convert|translate)\s+(?:this\s+)?" + encoding + r"\s+(?:in)?to\s+(?:plain\s+)?text"
+        r"|decode\s+(?:this\s+)?" + encoding + r"(?:\s+(?:in)?to\s+text)?"
+        r"|" + encoding + r"\s+(?:in)?to\s+text"
+        r")\b[\s:,.!?-]*", re.I)
 
+_BINARY_REQUEST = _conversion_pattern(r"binary")
+_HEX_REQUEST = _conversion_pattern(r"(?:hexadecimal|hex)")
+_NATURAL_BINARY = re.compile(
+    _CONVERSION_START + _CONVERSION_VERB +
+    r"(?:what(?:\s+is|'s)\s+|what\s+does\s+)([01][01\s]*?)\s+(?:say\s+)?(?:in|as)\s+(?:plain\s+)?text[?.!\s]*$", re.I)
+DECODED_TEXT_PREFIX = "Decoded UTF-8 (literal text, not a verified statement):"
 
-def binary_to_text(text):
-    """Literal UTF-8 byte decoding; matched bad requests never fall through to AI."""
-    match = _BINARY_REQUEST.match(text.strip())
-    if not match:
+def _payload(text, pattern, natural=None):
+    text = text.strip()
+    match = pattern.search(text)
+    if match:
+        payload = text[match.end():].strip()
+    elif natural and (match := natural.search(text)):
+        payload = match.group(1).strip()
+    else:
         return None
-    payload = text.strip()[match.end():].strip()
-    if len(payload)>2000:
-        return "Binary input is too long. Send up to 2000 characters per request."
     if payload.startswith("```") and payload.endswith("```"):
-        payload = re.sub(r"^```(?:binary|text)?\s*", "",payload[:-3],flags=re.I).strip()
+        payload = re.sub(r"^```(?:binary|hexadecimal|hex|text)?\s*", "", payload[:-3], flags=re.I).strip()
     elif payload.startswith("`") and payload.endswith("`"):
         payload = payload[1:-1].strip()
+    return payload
+
+def _decoded_text(data):
+    try:
+        decoded = data.decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        return "Those bytes are not valid UTF-8 text. Check the original encoding."
+    # Escape code fences, backslashes and nonprintable characters, including
+    # directional controls, so literal bytes cannot become Discord markup.
+    literal = "".join(c if c.isprintable() and c not in "`\\" else
+                      f"\\u{ord(c):04x}" if ord(c)<=0xffff else f"\\U{ord(c):08x}" for c in decoded)
+    if len(literal.encode("utf-16-le")) // 2 > 1700:
+        return "Decoded output is too long for one safe Discord message. Please send smaller byte groups."
+    return DECODED_TEXT_PREFIX + "\n```text\n" + literal + "\n```"
+
+def binary_to_text(text):
+    """Matched binary conversion requests never fall through to AI."""
+    payload = _payload(text, _BINARY_REQUEST, _NATURAL_BINARY)
+    if payload is None:
+        return None
+    if len(payload)>2000:
+        return "Binary input is too long. Send up to 2000 characters per request."
     groups = payload.split()
     if not groups or any(not re.fullmatch(r"[01]+",g) for g in groups):
         return "Send only binary digits, as eight-bit bytes separated by spaces or as one continuous bit string."
@@ -225,11 +259,18 @@ def binary_to_text(text):
         groups = [groups[0][i:i+8] for i in range(0,len(groups[0]),8)]
     elif any(len(g)!=8 for g in groups):
         return "Each separated binary group must contain exactly eight bits."
-    try:
-        decoded = bytes(int(g,2) for g in groups).decode("utf-8",errors="strict")
-    except UnicodeDecodeError:
-        return "Those bytes are not valid UTF-8 text. Check the original encoding."
-    # Display content as inert text. Preserve characters, except backticks and
-    # non-printable code points represented using explicit Unicode escapes.
-    literal = "".join(c if c.isprintable() and c!="`" else f"\\u{ord(c):04x}" if ord(c)<=0xffff else f"\\U{ord(c):08x}" for c in decoded)
-    return "Decoded UTF-8 (literal text, not a verified statement):\n```text\n"+literal+"\n```"
+    return _decoded_text(bytes(int(g,2) for g in groups))
+
+def hex_to_text(text):
+    """Strict hexadecimal bytes, not hexadecimal arithmetic or colour codes."""
+    payload = _payload(text, _HEX_REQUEST)
+    if payload is None:
+        return None
+    if len(payload)>2000:
+        return "Hex input is too long. Send up to 2000 characters per request."
+    groups = payload.split()
+    if not groups or any(not re.fullmatch(r"[0-9a-fA-F]+",g) for g in groups):
+        return "Send only hexadecimal digits (0–9, A–F), in two-digit bytes or one continuous string."
+    if (len(groups)==1 and len(groups[0])%2) or (len(groups)>1 and any(len(g)!=2 for g in groups)):
+        return "Hexadecimal must contain complete two-digit bytes."
+    return _decoded_text(bytes.fromhex("".join(groups)))

@@ -26,7 +26,7 @@ from brain import (DaveIdentity, CANON, character_lore_topic, local_reasoning, r
                    referential_followup, joke_request, quick_joke, selfie_requested, gift_photo_requested, wave_video_requested)
 from instant_banter import instant_intent, instant_reply, aircraft_preference_reply, top_bottom_reply
 from companion import utility, local_now, companion_instruction, natural_reminder, natural_episode
-from calculator import CalculationError, calculate_request, chat_calculation, binary_to_text
+from calculator import CalculationError, calculate_request, chat_calculation, binary_to_text, hex_to_text, DECODED_TEXT_PREFIX
 from reasoning_tools import passenger_manifest, inventory_question
 from chat_policy import SYSTEM_PROMPT, LLAMA_SYSTEM_PROMPT, chat_policy, correction, followup, revision, continuation
 from memory import ConversationMemory
@@ -590,7 +590,7 @@ class DodgyDaveBot(commands.Bot):
             return ""
         if self.memory.automatic and not safe_turn(parent.content):
             return ""
-        if parent.channel.id != key[0]:
+        if parent.channel.id != key[0] or parent.content.startswith(DECODED_TEXT_PREFIX):
             return ""
         return reply_context(self.reply_owners.get(parent.id), parent.author.id,
                              self.user.id if self.user else None, key, parent.content)
@@ -718,6 +718,9 @@ class DodgyDaveBot(commands.Bot):
                 if not getattr(message,"attachments",None):
                     return
                 content = "Please look at this attachment."
+        # Decoded data must not become AI reply context, even if quoted later.
+        if parent and self.user and parent.author.id == self.user.id and parent.content.startswith(DECODED_TEXT_PREFIX):
+            parent = None
         user_key = (
             message.channel.id,
             message.author.id
@@ -728,6 +731,12 @@ class DodgyDaveBot(commands.Bot):
 
         wait = COOLDOWN_SECONDS - (now - previous) if previous is not None else 0
 
+        binary_result = binary_to_text(content)
+        conversion_route = "binary conversion"
+        if binary_result is None:
+            binary_result = hex_to_text(content)
+            conversion_route = "hex conversion"
+        bare_disagreement = bool(re.fullmatch(r"(?:(?:hey|hi|oi)\s+)?(?:dave[,!: ]+)?i don['’]t think so(?:[, ]+dave)?[.!?]*", content, re.I))
         morning_choice = greeting_choice(content)
         harry_cameo = harry_trigger(content)
         memory_choice = memory_control(content) or (memory_control(harry_untag(content)) if harry_cameo else None)
@@ -744,7 +753,7 @@ class DodgyDaveBot(commands.Bot):
             await asyncio.to_thread(self.memory.set_spontaneous,user_key,False)
         mention_request = parse_request(content, self.user.id if self.user else 0)
         stopping_mentions = mention_request and mention_request[0] == "stop"
-        if wait > 0 and not harry_cameo and boundary_reply is None and not stopping_mentions and not phrase_choice and morning_choice is None and memory_choice is None and feedback is None and not retry_choice and not followup(content) and not message.reference and not style_choice and not review_choice and not friendship_remove and not research_requested and not explicit_save(content) and not memory_request(content) and not recall_label(clean_memory_text(content)):
+        if wait > 0 and binary_result is None and not bare_disagreement and not harry_cameo and boundary_reply is None and not stopping_mentions and not phrase_choice and morning_choice is None and memory_choice is None and feedback is None and not retry_choice and not followup(content) and not message.reference and not style_choice and not review_choice and not friendship_remove and not research_requested and not explicit_save(content) and not memory_request(content) and not recall_label(clean_memory_text(content)):
             if re.match(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave(?:[,!: ]|$)", message.content, re.I):
                 await message.reply("Give me a second between new questions, or reply to my answer to continue.",
                                     mention_author=False, allowed_mentions=discord.AllowedMentions.none())
@@ -754,7 +763,6 @@ class DodgyDaveBot(commands.Bot):
         self.cooldowns[user_key] = now
 
         original_content = content
-        binary_result = binary_to_text(original_content)
         content = content[:MAX_INPUT_CHARS]
 
         priority = bool(memory_choice or boundary_reply or stopping_mentions or phrase_choice or style_choice or review_choice or explicit_save(content) or memory_request(content) or recall_label(clean_memory_text(content)))
@@ -782,7 +790,7 @@ class DodgyDaveBot(commands.Bot):
 
             # Users see the privacy terms at entry; no unsolicited recording/memory notice.
             # A persisted opt-out is never overridden, and DAVE_AUTO_PROFILE=false still disables enrolment.
-            if memory_choice is None and binary_result is None:
+            if memory_choice is None and binary_result is None and not bare_disagreement:
                 await asyncio.to_thread(self.memory.enroll_under_terms,user_key)
             preview = None
             turn_started = time.monotonic()
@@ -859,7 +867,12 @@ class DodgyDaveBot(commands.Bot):
                 # Bypass model inference, reply decoration and memory storage.
                 if reply is None and binary_result is not None:
                     await self.deliver(message,user_key,binary_result)
-                    self.monitor.record(user_key,"binary conversion","deterministic",time.monotonic()-turn_started)
+                    self.monitor.record(user_key,conversion_route,"deterministic",time.monotonic()-turn_started)
+                    self.chat_replies += 1
+                    return
+                if reply is None and bare_disagreement:
+                    await self.deliver(message,user_key,"Fair point. Which question or part of my answer should I recheck? I don't want to guess.")
+                    self.monitor.record(user_key,"clarification","deterministic",time.monotonic()-turn_started)
                     self.chat_replies += 1
                     return
                 if reply is None and harry_cameo and memory_choice is None:
