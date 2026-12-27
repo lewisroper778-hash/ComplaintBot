@@ -64,3 +64,15 @@ flirty sign-offs in casual chat when he invites it or has opted into banter.
 Both cycles avoid immediate repetition, leave code/URLs and specialist
 responses untouched, and respect stop requests and existing personal preferences.
 No model calls or database migration are required.
+
+## Word-count writing
+
+Explicit requests such as "tell me a story about a cat in 500 words" now
+parse the integer 500 without using an LLM, and select a standalone local
+writing route rather than the short-chat persona. It uses up to four sequential
+bounded passes, a 1,200-word per-request cap, an overall inference timeout,
+existing CPU queue, context/token settings and RAM headroom checks.
+The actual generated count is checked and a miss outside 5% (or any miss on an
+explicit exact request) is labelled honestly. No automatic claims of precision.
+Discord splits long replies into messages; persona sign-offs do not inflate
+the requested text's word count. No new models or database migration.
