@@ -35,3 +35,14 @@ the exclusion; replies to Dave and normal standalone messages continue to
 work. Unresolved references fail closed unless Dave can identify his own
 tracked message or is addressed directly. Ignored replies do not update memory,
 cooldowns, inference, or the public exchange cache.
+
+## Adult discussion
+
+Frank, consensual adult sex and intercourse questions, sexual/anatomical
+terminology, relationship questions and non-graphic adult jokes use a clean,
+local primary-model prompt before personality routing. No fake OnlyFans joke
+or Adam suffix is attached to these answers. The route never retrieves or saves
+personal memories; explicit image requests and speculation about members'
+intimate preferences are declined. Fictional personal bedroom lore and the
+existing sensitive-memory rules remain unchanged. Small-model answers are not
+clinical advice and may need verification.

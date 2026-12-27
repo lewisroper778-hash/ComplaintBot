@@ -29,6 +29,7 @@ from companion import utility, local_now, companion_instruction, natural_reminde
 from calculator import CalculationError, calculate_request, chat_calculation, binary_to_text, hex_to_text, base64_to_text, text_to_base64, auto_decode_text, DECODED_TEXT_PREFIX, BASE64_ENCODED_PREFIX
 from reasoning_tools import passenger_manifest, inventory_question
 from translation import translation_request, translate_local, TRANSLATION_PREFIX
+from adult_chat import adult_request, adult_messages, ADULT_PREFIX
 from chat_policy import SYSTEM_PROMPT, LLAMA_SYSTEM_PROMPT, chat_policy, correction, followup, revision, continuation
 from memory import ConversationMemory
 from conversation import phrase_request, frustration_feedback, runtime_reply, suppress_fillers
@@ -608,7 +609,7 @@ class DodgyDaveBot(commands.Bot):
             return ""
         if self.memory.automatic and not safe_turn(parent.content):
             return ""
-        if parent.channel.id != key[0] or parent.content.startswith((DECODED_TEXT_PREFIX, BASE64_ENCODED_PREFIX, TRANSLATION_PREFIX)):
+        if parent.channel.id != key[0] or parent.content.startswith((DECODED_TEXT_PREFIX, BASE64_ENCODED_PREFIX, TRANSLATION_PREFIX, ADULT_PREFIX)):
             return ""
         return reply_context(self.reply_owners.get(parent.id), parent.author.id,
                              self.user.id if self.user else None, key, parent.content)
@@ -753,7 +754,7 @@ class DodgyDaveBot(commands.Bot):
                     return
                 content = "Please look at this attachment."
         # Decoded data must not become AI reply context, even if quoted later.
-        if parent and self.user and parent.author.id == self.user.id and parent.content.startswith((DECODED_TEXT_PREFIX, BASE64_ENCODED_PREFIX, TRANSLATION_PREFIX)):
+        if parent and self.user and parent.author.id == self.user.id and parent.content.startswith((DECODED_TEXT_PREFIX, BASE64_ENCODED_PREFIX, TRANSLATION_PREFIX, ADULT_PREFIX)):
             parent = None
         user_key = (
             message.channel.id,
@@ -781,6 +782,7 @@ class DodgyDaveBot(commands.Bot):
             if detected:
                 conversion_route, binary_result = detected
         translation = translation_request(content) if binary_result is None else None
+        adult_kind = adult_request(content) if binary_result is None and translation is None else None
         bare_disagreement = bool(re.fullmatch(r"(?:(?:hey|hi|oi)\s+)?(?:dave[,!: ]+)?i don['’]t think so(?:[, ]+dave)?[.!?]*", content, re.I))
         morning_choice = greeting_choice(content)
         harry_cameo = harry_trigger(content)
@@ -835,7 +837,7 @@ class DodgyDaveBot(commands.Bot):
 
             # Users see the privacy terms at entry; no unsolicited recording/memory notice.
             # A persisted opt-out is never overridden, and DAVE_AUTO_PROFILE=false still disables enrolment.
-            if memory_choice is None and binary_result is None and translation is None and not bare_disagreement:
+            if memory_choice is None and binary_result is None and translation is None and adult_kind is None and not bare_disagreement:
                 await asyncio.to_thread(self.memory.enroll_under_terms,user_key)
             preview = None
             turn_started = time.monotonic()
@@ -925,6 +927,24 @@ class DodgyDaveBot(commands.Bot):
                         translated = await translate_local(ask_ollama, translation, model)
                     await self.deliver(message,user_key,translated,preview)
                     self.monitor.record(user_key,"local translation",model,time.monotonic()-turn_started)
+                    self.chat_replies += 1
+                    return
+                if reply is None and adult_kind is not None:
+                    if adult_kind == "media":
+                        answer = "Nah mate, ordinary selfies only. I don't send explicit images."
+                        model = "deterministic"
+                    elif adult_kind == "private":
+                        answer = "That's their business, mate. I won't guess or disclose anyone's intimate preferences."
+                        model = "deterministic"
+                    else:
+                        if (headroom := host_available_mib()) is not None and headroom < 256:
+                            raise InferenceError("memory")
+                        model = OLLAMA_MODEL
+                        async with message.channel.typing(), long_progress():
+                            answer = await ask_ollama(adult_messages(content,adult_kind),temperature=.15,
+                                                      num_predict=550,model=model)
+                    await self.deliver(message,user_key,ADULT_PREFIX+" "+answer,preview)
+                    self.monitor.record(user_key,"adult discussion",model,time.monotonic()-turn_started)
                     self.chat_replies += 1
                     return
                 if reply is None and bare_disagreement:
