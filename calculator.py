@@ -285,17 +285,12 @@ def hex_to_text(text):
     return _decoded_text(bytes.fromhex("".join(groups)))
 
 
-def base64_to_text(text):
-    """Strict standard or URL-safe Base64; never execute the decoded bytes."""
-    payload = _payload(text, _BASE64_REQUEST)
-    if payload is None:
-        return None
-    if len(payload)>2000:
-        return "Base64 input is too long. Send up to 2000 characters per request."
+def _base64_bytes(payload):
+    """Canonical standard or URL-safe Base64, with optional omitted padding."""
     value = "".join(payload.split())
     if (not value or not re.fullmatch(r"[A-Za-z0-9+/_-]+={0,2}",value)
             or (re.search(r"[-_]", value) and re.search(r"[+/]", value))):
-        return "That is not valid Base64 text. Use standard or URL-safe Base64 characters."
+        raise ValueError("invalid alphabet")
     urlsafe = bool(re.search(r"[-_]",value))
     alt = b"-_" if urlsafe else None
     try:
@@ -307,9 +302,21 @@ def base64_to_text(text):
         canonical = base64.b64encode(decoded,altchars=alt).decode("ascii")
         if value not in (canonical, canonical.rstrip("=")):
             raise ValueError
-    except (binascii.Error, ValueError):
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("invalid padding or bytes") from exc
+    return decoded
+
+def base64_to_text(text):
+    """Strict standard or URL-safe Base64; never execute the decoded bytes."""
+    payload = _payload(text, _BASE64_REQUEST)
+    if payload is None:
+        return None
+    if len(payload)>2000:
+        return "Base64 input is too long. Send up to 2000 characters per request."
+    try:
+        return _decoded_text(_base64_bytes(payload))
+    except ValueError:
         return "That is not valid Base64 text. Check the characters and padding."
-    return _decoded_text(decoded)
 
 def text_to_base64(text):
     """Encode plain UTF-8 text locally; no automatic execution or memory."""
@@ -324,3 +331,73 @@ def text_to_base64(text):
     if len(value)>1500:
         return "Text is too long for one Base64 message. Please send a shorter section."
     return BASE64_ENCODED_PREFIX + "\n```text\n" + value + "\n```"
+
+
+def _readable_bytes(data):
+    try:
+        value = data.decode("utf-8", errors="strict")
+    except UnicodeDecodeError:
+        return False
+    return bool(value.strip() and all(c.isprintable() or c in "\r\n\t" for c in value)
+                and any(c.isalnum() or ord(c)>127 for c in value))
+
+def auto_decode_text(text):
+    """Detect only a whole, high-confidence payload, never substrings in chat.
+
+    Return (route, literal reply), or None for ordinary/ambiguous messages.
+    Tagged code fences can explicitly select an encoding even for short data.
+    """
+    value = re.sub(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave[,!: ]+",
+                   "", text.strip(), flags=re.I).strip()
+    if not value or len(value)>2000:
+        return None
+    fence = re.fullmatch(r"```(binary|bin|hexadecimal|hex|base64|b64)\s*\n([\s\S]+?)\n?```",value,re.I)
+    if fence:
+        kind = fence.group(1).lower()
+        payload = fence.group(2).strip()
+        if kind in {"binary","bin"}:
+            return "automatic binary",binary_to_text("decode binary: "+payload)
+        if kind in {"hexadecimal","hex"}:
+            return "automatic hex",hex_to_text("decode hex: "+payload)
+        return "automatic base64",base64_to_text("decode base64: "+payload)
+    if value.startswith("```") and value.endswith("```"):
+        value = value[3:-3].strip()
+    elif value.startswith("`") and value.endswith("`"):
+        value = value[1:-1].strip()
+    groups = value.split()
+    if not groups:
+        return None
+    # Binary is tested first; never reinterpret bits as hexadecimal or Base64.
+    if (len(groups)>1 and all(re.fullmatch(r"[01]{8}",g) for g in groups)
+            or len(groups)==1 and re.fullmatch(r"(?:[01]{8}){2,}",value)):
+        return "automatic binary",binary_to_text("decode binary: "+value)
+    # Spaced byte pairs are an unambiguous representation if the result is text;
+    # contiguous hex needs a letter or a sufficiently long numeric run.
+    is_hex = (len(groups)>1 and all(re.fullmatch(r"[0-9a-fA-F]{2}",g) for g in groups)
+              or len(groups)==1 and bool(re.fullmatch(r"(?:[0-9a-fA-F]{2}){2,}",value))
+              and (bool(re.search(r"[a-fA-F]",value)) or len(value)>=8))
+    if is_hex:
+        decoded = bytes.fromhex("".join(groups))
+        if _readable_bytes(decoded):
+            return "automatic hex",_decoded_text(decoded)
+        # Do not treat ordinary IDs, hashes or invalid hex as a different encoding.
+        return None
+    # Base64 must have a recognizable shape; ordinary words, bare numbers,
+    # UUIDs, URLs and sentences do not qualify. Require valid readable UTF-8.
+    if not re.fullmatch(r"[A-Za-z0-9+/_=-]+(?:\r?\n[A-Za-z0-9+/_=-]+)*",value):
+        return None
+    joined = value.replace("\r","").replace("\n","")
+    if len(joined)<4 or not re.search(r"[A-Za-z]",joined):
+        return None
+    distinctive = bool(re.search(r"[=+/_-]",joined) or
+                       (re.search(r"[A-Z]",joined) and re.search(r"[a-z]",joined)
+                        and (re.search(r"[0-9]",joined) or re.search(r"[a-z][A-Z]|[A-Z]{2}",joined))))
+    if not distinctive:
+        return None
+    try:
+        decoded = _base64_bytes(joined)
+    except ValueError:
+        return None
+    if _readable_bytes(decoded):
+        return "automatic base64",_decoded_text(decoded)
+    return None

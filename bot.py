@@ -26,7 +26,7 @@ from brain import (DaveIdentity, CANON, character_lore_topic, local_reasoning, r
                    referential_followup, joke_request, quick_joke, selfie_requested, gift_photo_requested, wave_video_requested)
 from instant_banter import instant_intent, instant_reply, aircraft_preference_reply, top_bottom_reply
 from companion import utility, local_now, companion_instruction, natural_reminder, natural_episode
-from calculator import CalculationError, calculate_request, chat_calculation, binary_to_text, hex_to_text, base64_to_text, text_to_base64, DECODED_TEXT_PREFIX, BASE64_ENCODED_PREFIX
+from calculator import CalculationError, calculate_request, chat_calculation, binary_to_text, hex_to_text, base64_to_text, text_to_base64, auto_decode_text, DECODED_TEXT_PREFIX, BASE64_ENCODED_PREFIX
 from reasoning_tools import passenger_manifest, inventory_question
 from translation import translation_request, translate_local, TRANSLATION_PREFIX
 from chat_policy import SYSTEM_PROMPT, LLAMA_SYSTEM_PROMPT, chat_policy, correction, followup, revision, continuation
@@ -688,13 +688,15 @@ class DodgyDaveBot(commands.Bot):
                 return
             content = "Please look at this attachment."
         parent = await self.resolve_reply(message)
+        # High-confidence standalone encoded data is itself a direct request in Dave's channel.
+        auto_decoded = auto_decode_text(content) if not getattr(message,"attachments",None) else None
         if ADDRESS_ONLY:
             bot_id = getattr(self.user, "id", 0)
             ref = parent
             reply_to_dave = bool(bot_id and getattr(getattr(ref, "author", None), "id", 0) == bot_id)
             named = re.match(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave(?:[,!: ]|$)", content, re.I)
             tagged = bool(bot_id and re.match(rf"^<@!?{bot_id}>", content))
-            if not (named or tagged or reply_to_dave or images or harry_trigger(content)):
+            if not (named or tagged or reply_to_dave or images or harry_trigger(content) or auto_decoded):
                 if media_enabled("DAVE_SPONTANEOUS"):
                     key=(message.channel.id,message.author.id)
                     if stop_banter_reply(content):
@@ -743,6 +745,10 @@ class DodgyDaveBot(commands.Bot):
         if binary_result is None:
             binary_result = base64_to_text(content)
             conversion_route = "base64 decoding"
+        if binary_result is None and not getattr(message,"attachments",None):
+            detected = auto_decoded or auto_decode_text(content)
+            if detected:
+                conversion_route, binary_result = detected
         translation = translation_request(content) if binary_result is None else None
         bare_disagreement = bool(re.fullmatch(r"(?:(?:hey|hi|oi)\s+)?(?:dave[,!: ]+)?i don['’]t think so(?:[, ]+dave)?[.!?]*", content, re.I))
         morning_choice = greeting_choice(content)
