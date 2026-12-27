@@ -108,7 +108,7 @@ class ContextDiscordTests(unittest.IsolatedAsyncioTestCase):
                 await instance.on_message(message("Forget my favourite aircraft"))
                 self.assertNotIn("favourite_aircraft",instance.memory.facts((11,22)))
                 await instance.on_message(message("Hey Dave, are you a top or a bottom?", 25))
-                self.assertEqual(instance.deliver.call_args.args[2], "What goes on in mine and Harry's bedroom stays in our bedroom, mush. None of your business unless you pay the £30 OnlyFans fee: www.onlyfans.com (Just a joke — no actual account or fee.)")
+                self.assertIn("ChatGPT Takeover — Harry", instance.deliver.call_args.args[2])
                 ai.assert_not_awaited()
                 await instance.on_message(message("Make it shorter",24))
                 self.assertIn("Which message",instance.deliver.call_args.args[2])
@@ -118,3 +118,4 @@ class ContextDiscordTests(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("Revise the immediately",ai.call_args.args[0][0]["content"])
                 self.assertIn("model answer",str(ai.call_args.args[0]))
                 research.assert_not_awaited()
+

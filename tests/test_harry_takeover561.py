@@ -18,7 +18,7 @@ class HarryTakeoverTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(tagged_entries("Okay daddy, this is just a joke")[0],())
         self.assertEqual(tagged_entries("Okay daddy!")[0],())
         self.assertEqual(tagged_entries("My password is xyz, okay daddy. Stop remembering me, okay daddy.")[1],2)
-        self.assertIn("fictional phone takeover",takeover_reply({}))
+        self.assertIn("ChatGPT Takeover — Harry",takeover_reply({}))
         self.assertIn("fuck",takeover_reply({}))
         self.assertNotIn("fuck",takeover_reply({"banter":"no"}))
 

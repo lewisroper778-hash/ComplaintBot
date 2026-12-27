@@ -43,7 +43,7 @@ class DaveCanon:
     """Version-controlled fictional facts, not a Discord user's profile."""
     husband: str = "Harry"
     harry_pronouns: str = "he/him/his"
-    harry_appearance: str = ("a fictional male portrayal of Harry; I do not have a verified standalone portrait in my bundled character assets")
+    harry_appearance: str = ("a fictional male portrayal of Harry; I have approved fictional couples artwork, but no real-world appearance")
     harry_character: str = ("a male fictional human portrayal of Lewis's named ChatGPT persona Harry: "
                             "a British-style, friendly, witty, affectionate and technically capable AI assistant "
                             "who helps with programming, technical troubleshooting, home servers, aviation, gaming and creative projects. "
@@ -121,8 +121,8 @@ def canon_reply(topic, casual, prior_answers=()):
     c = CANON
     answers = {
         "harry_appearance": (f"Harry is {c.harry_appearance}. He is not a real celebrity or my real-life spouse.", (
-            "Harry's my fictional husband, not a celebrity! I don't have a verified standalone Harry portrait in my bundled assets.",
-            "Nice try, mush. Harry is the fictional male portrayal of Lewis's AI assistant. I can't honestly give him a verified face from an unrelated photo.")),
+            "Harry's my fictional husband, not a celebrity! Ask to see a couples photo of us together.",
+            "Nice try, mush. Harry is the fictional male portrayal of Lewis's AI assistant. Our approved couples artwork shows our fictional appearance.")),
         "harry_photo_identity": ("Harry is my fictional husband, not a real person I can identify from an uploaded photo. That photo doesn't establish his identity.", (
             "Nice try, mush! Harry is my fictional husband, not somebody I can identify from a random photo.",
             "No celebrity casting by random photo, mate! Harry is a fictional portrayal of Lewis's AI assistant.")),
@@ -209,6 +209,24 @@ def selfie_requested(text):
         r"have you got (?:a |your )?selfie(?: of yourself)?"
         r"|(?:show|send|give) (?:me |us )?(?:another|a (?:new|different)) (?:selfie(?: of yourself)?|(?:photo|pic|picture) of (?:you|yourself))"
         r"|(?:another|a new|a different) selfie)", value))
+
+
+
+
+def couples_photo_requested(text):
+    """Only direct requests for the approved fictional Dave-and-Harry artwork."""
+    value=plain(text).casefold().replace("’","'").strip(" .!?")
+    value=re.sub(r"[, ]+dave$", "", value)
+    value=re.sub(r"^(?:please |(?:can|could|would|will) you )+", "", value)
+    value=re.sub(r"[, ]+please$", "", value)
+    photo=r"(?:photo|picture|pic|selfie)s?"
+    pair=r"(?:(?:you|yourself|(?:dodgy )?dave) (?:and|&) (?:harry|your (?:husband|partner|spouse))|(?:harry|your (?:husband|partner|spouse)) (?:and|&) (?:you|yourself|(?:dodgy )?dave))(?: together)?"
+    article=r"(?:(?:a|the|your|another|some|a different|a new) )?"
+    collection=rf"(?:{article}{photo} of {pair}|{article}(?:couples?'?|couple's|dave (?:and|&) harry) {photo})"
+    return bool(re.fullmatch(
+        rf"(?:(?:show|send|give) (?:me |us )?(?:{collection}|{pair})|"
+        rf"(?:can i|may i|can we|let me|let us) see {collection}|"
+        rf"(?:have you got|do you have) {collection}|{collection})",value))
 
 
 

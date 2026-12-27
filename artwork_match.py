@@ -15,6 +15,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from PIL import Image, ImageOps
+from photo_gallery import EXTRA_SELFIES
 
 MAX_BYTES = 4 * 1024 * 1024
 MAX_PIXELS = 16_000_000
@@ -244,7 +245,7 @@ def _contains(im, refs):
     return False
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=32)
 def _configured_signature(path, mtime_ns, size):
     try:
         return signature(Path(path).read_bytes())
@@ -253,8 +254,8 @@ def _configured_signature(path, mtime_ns, size):
 
 
 def _configured_refs():
-    # The two new packaged character artworks are fixed references, not face recognition.
-    for name in ("Dave_Selfie_Street.jpg", "Dave_Selfie_Airport.jpg", "Dave_Corner_Comedy.jpg"):
+    # Only approved solo artwork is used to identify Dave artwork; couples are separate.
+    for name in EXTRA_SELFIES + ("Dave_Corner_Comedy.jpg",):
         try:
             path = Path(__file__).resolve().parent / "character_assets" / name
             stat = path.stat()

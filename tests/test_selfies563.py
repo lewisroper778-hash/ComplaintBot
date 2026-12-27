@@ -13,9 +13,13 @@ class SelfieRotationTests(unittest.IsolatedAsyncioTestCase):
     def test_gallery_and_artwork(self):
         import bot
         with patch.dict("os.environ",{"DAVE_SELFIE_PATH":"/data/Dave_Selfie.png"}):
-            names=[bot.rotating_selfie(i)[1] for i in range(4)]
-            self.assertEqual(len(set(names[:3])),3)
-            self.assertEqual(names[0],names[3])
+            candidates=bot.gallery_candidates("selfie")
+            self.assertEqual(len(candidates),9)
+            rotation=bot.PhotoRotation()
+            names=[rotation.select("selfie",candidates)[1] for _ in range(18)]
+            self.assertEqual(len(set(names[:9])),9)
+            self.assertEqual(len(set(names[9:])),9)
+            self.assertNotEqual(names[8],names[9])
         for name in ("Dave_Selfie_Street.jpg","Dave_Selfie_Airport.jpg"):
             path=bot.CHARACTER_MEDIA_DIR/name
             with Image.open(path) as im:
@@ -46,5 +50,6 @@ class SelfieRotationTests(unittest.IsolatedAsyncioTestCase):
                 for q in ("Dave, send me a selfie","Dave, send me another selfie","Dave, send me a selfie","Dave, send me a selfie"):
                     m.content=q
                     await b.on_message(m)
-                self.assertEqual(names,["Dave_Selfie.png","Dave_Selfie_Street.jpg","Dave_Selfie_Airport.jpg","Dave_Selfie.png"])
+                self.assertEqual(len(set(names)),4)
+                self.assertTrue(set(names) <= {name for _,name in bot.gallery_candidates("selfie")})
                 ask.assert_not_awaited()

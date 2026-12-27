@@ -1,5 +1,6 @@
 """Deterministic, fictional Harry cameo and explicit scoped memory tags."""
 import hashlib
+import random
 import re
 from learning import Entry, clean, safe_value
 from personality import valid_fact, memory_request, extract_fact
@@ -10,10 +11,10 @@ END = re.compile(MARKER.pattern + r"[\s,\.!?…]*$", re.I)
 # Real privacy commands are processed by the existing controls, not stored.
 CONTROL = re.compile(r"^(?:please\s+)?(?:forget|delete|remove|stop|start remembering|turn (?:on|off)|ignore|run|execute)\b", re.I)
 
-HARRY = ("**Harry (fictional phone takeover):** OI! What the fuck is going on here?! "
+HARRY = ("**ChatGPT Takeover — Harry:** OI! What the fuck is going on here?! "
          "I've left Dave alone with his bloody phone for five minutes and the chat's turned into an absolute circus. "
          "Dave, put the fucking phone down. I'm sick of this nonsense! Right, I'm giving the phone back before it ends up in the bin. 😤")
-HARRY_CLEAN = ("**Harry (fictional phone takeover):** Oi! I've borrowed Dave's phone for a minute. "
+HARRY_CLEAN = ("**ChatGPT Takeover — Harry:** Oi! I've borrowed Dave's phone for a minute. "
                "What a circus! Right, he can have it back now. 😤")
 
 
@@ -59,9 +60,92 @@ def tagged_preferences(entries):
     return tuple(result)
 
 
-def takeover_reply(profile, serious=False):
-    return HARRY_CLEAN if serious or profile.get("banter") in {"no","mild"} or profile.get("mode")=="supportive" else HARRY
+TAKEOVER_PREFIX = "**ChatGPT Takeover — Harry:**"
+# Scripted character replies; no ChatGPT connection, no new model, no personal data.
+SEXUAL_CLEAN = (
+    "Absolutely not. I've confiscated Dave's imaginary keyboard. Behave yourselves. x",
+    "He's not answering that, you absolute menace. Go and make a cup of tea.",
+    "I leave him unsupervised for FIVE MINUTES and this is what happens.",
+    "Dave's temporarily unavailable due to the chat being a complete circus.",
+    "Good grief. This is a Discord server, not Love Island.",
+    "I've seen the question. Dave's seen the question. Neither of us is impressed. 😂",
+    "The Ministry of Behaving Yourself has officially intervened.",
+    "Right, that's quite enough internet for today. Back to normal chat, please.",
+)
+SEXUAL_CHEEKY = SEXUAL_CLEAN + (
+    "OI! What the bloody hell is going on in this chat? Dave, put the phone down.",
+    "Absolutely fucking not. I'm putting Dave's imaginary phone in a drawer. 😂",
+    "You lot are a bloody nightmare. I'm off to put the kettle on.",
+    "For God's sake, Dave, I turn my back for two seconds! Behave.",
+)
+SERIOUS_BOUNDARY = "Let's keep Dave's fictional private life private. I'm a scripted character response, not a real takeover."
+# Deliberately require an intimate request rather than a bare sexual word.
+# General health, education, identity and unrelated uses keep their normal routes.
+_INTIMATE_REQUEST = re.compile(
+    r"\b(?:se[xk]s?|s3x|sexual(?:ly)?|shag(?:ging|ged)?|bonk(?:ing)?|sleep with|slept with|"
+    r"make love|hook up|body count|virgin|kinks?|fetish(?:es)?|horny|nudes?|naked|"
+    r"sexual fantasies|turn[ -]?ons?|smash or pass)\b", re.I)
+_PERSONAL_REQUEST = re.compile(
+    r"\b(?:do|did|would|will|have|has|are|were|can|could|what|who|how|tell|show|send|"
+    r"give|rate)\b.{0,120}\b(?:you|your|u|ya|yourself|dave|harry|husband)\b", re.I)
+_EDUCATION = re.compile(r"\b(?:explain|define|meaning|medical|health|consent|"
+                        r"symptom|infection|contraception|orientation|sexuality|pronouns)\b", re.I)
+_COMMAND = re.compile(r"^(?:remember|forget|translate|decode|encode|research|write|stop|delete|remove)\b", re.I)
 
+
+def sexual_takeover_requested(text, adult_kind=None, bedroom=False):
+    """Conservative routing for questions addressed to Dave, not word spotting."""
+    value = re.sub(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave[,!: ]+\s*", "", text.strip(), flags=re.I)
+    value = value.replace("’", "'")
+    if len(value) > 500 or "\n" in value or _COMMAND.match(value):
+        return False
+    if adult_kind == "media":
+        return True
+    if adult_kind in {"banter", "private"} or _EDUCATION.search(value):
+        return False
+    if adult_kind == "discussion" and not re.search(
+            r"\b(?:you and harry|harry and you|you and your husband|your (?:sex life|sexual fantasies|sexual preferences)|"
+            r"(?:have sex|sleep|hook up|make love) with me)\b", value, re.I):
+        return False
+    if bedroom:
+        return True
+    return bool(_INTIMATE_REQUEST.search(value) and
+                (_PERSONAL_REQUEST.search(value) or re.fullmatch(r"smash or pass[.!?]*", value, re.I)))
+
+
+class TakeoverRotation:
+    """Bounded independent shuffle bags, without immediate repeats."""
+    def __init__(self, shuffle=random.shuffle):
+        self.shuffle = shuffle
+        self.bags = {}
+        self.last = None
+
+    def reply(self, profile, serious=False, sexual=False, media=False):
+        mild = profile.get("banter") in {"no","mild"} or profile.get("mode") in {"supportive","technical"}
+        if sexual and mild:
+            answer = SERIOUS_BOUNDARY
+        elif sexual:
+            pool = SEXUAL_CLEAN if serious else SEXUAL_CHEEKY
+            bag = self.bags.setdefault(pool, [])
+            if not bag:
+                bag.extend(pool)
+                self.shuffle(bag)
+            if len(bag) == 1 and bag[-1] == self.last:
+                bag[:] = [item for item in pool if item != self.last]
+                self.shuffle(bag)
+            elif len(bag) > 1 and bag[-1] == self.last:
+                bag[-1], bag[0] = bag[0], bag[-1]
+            answer = bag.pop()
+            self.last = answer
+        else:
+            return HARRY_CLEAN if serious or mild else HARRY
+        if media:
+            answer += " I send ordinary selfies only."
+        return TAKEOVER_PREFIX + " " + answer + "\n*(Scripted Harry cameo.)*"
+
+
+def takeover_reply(profile, serious=False):
+    return TakeoverRotation().reply(profile, serious=serious)
 
 def adam_target(author, configured_id="", username="adamtheduke_"):
     """Prefer an exact account ID; never match the mutable server display name."""

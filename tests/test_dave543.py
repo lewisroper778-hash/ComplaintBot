@@ -142,7 +142,7 @@ class Discord543(unittest.IsolatedAsyncioTestCase):
                 self.assertIn("bake bread",instance.memory.facts((11,22))["custom:weekends"])
                 self.assertIn("bake bread",await ask("Dave what do you remember about my weekends?"))
                 local.assert_awaited_once()
-                self.assertEqual(await ask("Dave who's top out of you and Harry?"),BEDROOM_BOUNDARY)
+                self.assertIn("ChatGPT Takeover — Harry", await ask("Dave who's top out of you and Harry?"))
                 self.assertIn("Harry",await ask("Dave who is your husband?"))
                 ai.assert_not_awaited()
 
@@ -160,3 +160,4 @@ class Discord543(unittest.IsolatedAsyncioTestCase):
 
 if __name__=="__main__":
     unittest.main()
+
