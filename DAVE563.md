@@ -24,3 +24,14 @@ selfie", cycle through all three without invoking a model. The cycle restarts
 when Dave restarts. An existing operator-supplied valid selfie remains the first
 photo; invalid explicit paths do not silently fall back. New portraits are
 recognised as approved fictional artwork, not as real-person identification.
+
+## Discord reply targeting
+
+A reply to another member is no longer treated as a message to Dave, even with
+address-only mode disabled, automatic decoding enabled, spontaneous banter,
+image attachments or a running-joke trigger. Actual Discord reply targets are
+resolved before routing. Only an explicit Dave address/mention may override
+the exclusion; replies to Dave and normal standalone messages continue to
+work. Unresolved references fail closed unless Dave can identify his own
+tracked message or is addressed directly. Ignored replies do not update memory,
+cooldowns, inference, or the public exchange cache.

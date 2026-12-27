@@ -705,15 +705,29 @@ class DodgyDaveBot(commands.Bot):
                 return
             content = "Please look at this attachment."
         parent = await self.resolve_reply(message)
+        bot_id = getattr(self.user, "id", 0)
+        named = bool(re.match(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave(?:[,!: ]|$)", content, re.I)
+                     or re.search(r",\s*(?:dodgy\s+)?dave[.!?]*$", content, re.I))
+        tagged = bool(bot_id and re.match(rf"^<@!?{bot_id}>", content))
+        mentioned = bool(bot_id and re.search(rf"<@!?{bot_id}>", content))
+        discord_ref = getattr(message,"reference",None)
+        reference_id = getattr(discord_ref,"message_id",None)
+        is_forward = getattr(getattr(discord_ref,"type",None),"value",None) == 1
+        reply_to_dave = bool(not is_forward and ((parent is not None and bot_id and
+                            getattr(getattr(parent,"author",None),"id",0)==bot_id)
+                            or (parent is None and reference_id in self.reply_owners)))
+        replying_elsewhere = bool(not is_forward and
+                                  (parent is not None or reference_id is not None) and not reply_to_dave)
+        # A reply to someone else is not an invitation to Dave. Apply the
+        # gate BEFORE auto-decoding, persona triggers, memory and inference.
+        # Unresolved/deleted references are treated conservatively.
+        if replying_elsewhere and not (named or mentioned):
+            await self.process_commands(message)
+            return
         # High-confidence standalone encoded data is itself a direct request in Dave's channel.
         auto_decoded = auto_decode_text(content) if not getattr(message,"attachments",None) else None
         if ADDRESS_ONLY:
-            bot_id = getattr(self.user, "id", 0)
-            ref = parent
-            reply_to_dave = bool(bot_id and getattr(getattr(ref, "author", None), "id", 0) == bot_id)
-            named = re.match(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave(?:[,!: ]|$)", content, re.I)
-            tagged = bool(bot_id and re.match(rf"^<@!?{bot_id}>", content))
-            if not (named or tagged or reply_to_dave or images or harry_trigger(content) or auto_decoded):
+            if not (named or mentioned or reply_to_dave or images or harry_trigger(content) or auto_decoded):
                 if media_enabled("DAVE_SPONTANEOUS"):
                     key=(message.channel.id,message.author.id)
                     if stop_banter_reply(content):
@@ -1523,6 +1537,8 @@ class DodgyDaveBot(commands.Bot):
                             style += " Avoid the user's selected filler phrases: " + ", ".join(blocked_phrases) + ". Do not repeat them even as jokes."
                         if reference:
                             style += " The explicit reply target takes priority over other historical turns."
+                        if replying_elsewhere:
+                            style += " The current speaker is replying to another Discord member but explicitly invited you. Answer only their direct request; do not assume the other member's words are addressed to you or invent their context."
                         if knowledge:
                             style += " Explain the established concept directly in plain language. Do not claim you searched or invent precise figures."
                             if knowledge == "aerodynamics":
