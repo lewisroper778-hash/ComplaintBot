@@ -6,7 +6,7 @@ from learning import Entry, clean, safe_value
 from personality import valid_fact, memory_request, extract_fact
 from natural_learning import memory_control
 
-MARKER = re.compile(r"\bokay(?:\s*,\s*|\s+)daddy\b", re.I)
+MARKER = re.compile(r"\b(?:okay|ok|okey)(?:\s*,\s*|\s+)daddy\b", re.I)
 END = re.compile(MARKER.pattern + r"[\s,\.!?…]*$", re.I)
 # Real privacy commands are processed by the existing controls, not stored.
 CONTROL = re.compile(r"^(?:please\s+)?(?:forget|delete|remove|stop|start remembering|turn (?:on|off)|ignore|run|execute)\b", re.I)
@@ -134,19 +134,24 @@ SERIOUS_BOUNDARY = "Let's keep Dave's fictional private life private. I'm a scri
 # Deliberately require an intimate request rather than a bare sexual word.
 # General health, education, identity and unrelated uses keep their normal routes.
 _INTIMATE_REQUEST = re.compile(
-    r"\b(?:se[xk]s?|s3x|sexual(?:ly)?|shag(?:ging|ged)?|bonk(?:ing)?|sleep with|slept with|"
+    r"\b(?:se[xk]s?|s3x|sexual(?:ly)?|sexy|shag(?:ging|ged)?|bonk(?:ing)?|sleep with|slept with|"
     r"make love|hook up|body count|virgin|kinks?|fetish(?:es)?|horny|nudes?|naked|"
     r"sexual fantasies|turn[ -]?ons?|smash or pass)\b", re.I)
 _PERSONAL_REQUEST = re.compile(
     r"\b(?:do|did|would|will|have|has|are|were|can|could|what|who|how|tell|show|send|"
     r"give|rate)\b.{0,120}\b(?:you|your|u|ya|yourself|dave|harry|husband)\b", re.I)
+_PERSONAL_STATEMENT = re.compile(
+    r"^(?:(?:i (?:think|bet|reckon|know) )?(?:you(?:'re| are| were| love| like| want| enjoy| need| had| have)|"
+    r"you and (?:harry|your husband) (?:are|have|had|love|like|want)|"
+    r"(?:dodgy )?dave(?:'s| is| was| loves| likes| wants| had| has))\b|"
+    r"i (?:want|would like|wish) to (?:shag|bonk|sleep with|hook up with|have sex with|make love to) (?:you|dave)\b)", re.I)
 _EDUCATION = re.compile(r"\b(?:explain|define|meaning|medical|health|consent|"
                         r"symptom|infection|contraception|orientation|sexuality|pronouns)\b", re.I)
 _COMMAND = re.compile(r"^(?:remember|forget|translate|decode|encode|research|write|stop|delete|remove)\b", re.I)
 
 
 def sexual_takeover_requested(text, adult_kind=None, bedroom=False):
-    """Conservative routing for questions addressed to Dave, not word spotting."""
+    """Conservative routing for intimate questions or remarks addressed to Dave."""
     value = re.sub(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave[,!: ]+\s*", "", text.strip(), flags=re.I)
     value = value.replace("’", "'")
     if len(value) > 500 or "\n" in value or _COMMAND.match(value):
@@ -162,7 +167,7 @@ def sexual_takeover_requested(text, adult_kind=None, bedroom=False):
     if bedroom:
         return True
     return bool(_INTIMATE_REQUEST.search(value) and
-                (_PERSONAL_REQUEST.search(value) or re.fullmatch(r"smash or pass[.!?]*", value, re.I)))
+                (_PERSONAL_REQUEST.search(value) or _PERSONAL_STATEMENT.search(value) or re.fullmatch(r"smash or pass[.!?]*", value, re.I)))
 
 
 class TakeoverRotation:
@@ -172,11 +177,11 @@ class TakeoverRotation:
         self.bags = {}
         self.last = None
 
-    def reply(self, profile, serious=False, sexual=False, media=False, roast=False):
+    def reply(self, profile, serious=False, sexual=False, media=False, roast=False, cameo=False):
         mild = profile.get("banter") in {"no","mild"} or profile.get("mode") in {"supportive","technical"}
-        if (sexual or roast) and mild:
-            answer = "I'll keep things friendly — no roast." if roast else SERIOUS_BOUNDARY
-        elif sexual or roast:
+        if (sexual or roast or cameo) and mild:
+            answer = "I'll keep things friendly — no roast." if roast or cameo else SERIOUS_BOUNDARY
+        elif sexual or roast or cameo:
             invited = roast or profile.get("banter") == "yes"
             if invited:
                 pool = ROAST_CLEAN if serious else ROAST_CHEEKY

@@ -1038,7 +1038,9 @@ class DodgyDaveBot(commands.Bot):
                     entries, skipped = tagged_entries(original_content)
                     enabled = await asyncio.to_thread(self.memory.profile_enabled,user_key)
                     profile = await asyncio.to_thread(self.memory.facts,user_key) if enabled else {}
-                    reply = self.takeover_rotation.reply(profile, serious=serious_context(content, ()) or PERSONALITY.swearing < 40)
+                    if user_key in self.takeover_boundaries or serious_context(content, ()):
+                        profile = {**profile, "banter":"no"}
+                    reply = self.takeover_rotation.reply(profile, serious=PERSONALITY.swearing < 40, cameo=True)
                     if entries and enabled:
                         try:
                             saved, unchanged, conflicts = await asyncio.to_thread(self.memory.learn,user_key,entries,replace=False)
