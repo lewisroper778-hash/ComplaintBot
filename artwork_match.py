@@ -254,7 +254,7 @@ def _configured_signature(path, mtime_ns, size):
 
 def _configured_refs():
     # The two new packaged character artworks are fixed references, not face recognition.
-    for name in ("Dave_Selfie_Street.jpg", "Dave_Selfie_Airport.jpg"):
+    for name in ("Dave_Selfie_Street.jpg", "Dave_Selfie_Airport.jpg", "Dave_Corner_Comedy.jpg"):
         try:
             path = Path(__file__).resolve().parent / "character_assets" / name
             stat = path.stat()

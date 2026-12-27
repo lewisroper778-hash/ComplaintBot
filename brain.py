@@ -199,6 +199,17 @@ def selfie_requested(text):
 
 
 
+
+def corner_photo_requested(text):
+    """Only explicit requests for Dave's fictional corner comedy photograph."""
+    value=plain(text).casefold().replace("’","'").strip(" .!?")
+    value=re.sub(r"^(?:please |(?:can|could|would|will) you )+","",value)
+    value=re.sub(r"[, ]+please$","",value)
+    return bool(re.fullmatch(
+        r"(?:(?:show|send|give) (?:me |us )?(?:your |the |dave's )?"
+        r"(?:street[- ]corner|corner|prostitution service|corner comedy|street corner comedy) (?:photo|picture|pic|selfie)"
+        r"|(?:your |dave's )?(?:street[- ]corner|corner|prostitution service|corner comedy) (?:photo|picture|pic))",value))
+
 def song_requested(text):
     """Direct requests for Dave's fixed original musical number."""
     value=plain(text).casefold().replace("’","'").strip(" .!?")
