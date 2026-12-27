@@ -7,6 +7,7 @@ from entertainment import game_request
 from instant_banter import instant_intent
 from brain import reasoning_task, referential_followup
 from collaboration_brain import short_clarification
+from long_writing import creative_writing, writing_request
 
 SYSTEM_PROMPT = (
     "You are Dodgy Dave, a friendly British Discord assistant, not the server owner. "
@@ -90,6 +91,10 @@ def chat_policy(text):
     text = re.sub(r"^dave[,!: ]+\s*", "", text.strip(), flags=re.I)
     # Route common chat typos without rewriting the original model input.
     text = re.sub(r"^(whats|waht|whta|wot|hwo|hw|wyh)\b",lambda m: {"whats":"what is","waht":"what","whta":"what","wot":"what","hwo":"how","hw":"how","wyh":"why"}[m[0].lower()],text,flags=re.I)
+    if request := writing_request(text):
+        return ChatPolicy(.55,min(1200,max(150,request.words*2+64)),False,"creative")
+    if creative_writing(text) and re.search(r"\b(?:story|stories|tale|fiction|narrative)\b",text,re.I):
+        return ChatPolicy(.75,1200,False,"creative")
     # A request to build a maths utility is a technical task, not a single calculation.
     if _PRACTICAL.search(text) and not _CREATIVE.search(text):
         return ChatPolicy(0.15, 1200 if _DETAIL.search(text) else 1000, followup(text), "technical")

@@ -11,7 +11,7 @@ from contextlib import suppress, asynccontextmanager
 from collections import defaultdict, OrderedDict
 
 from cloud_client import FreeCloud, prefer_cloud
-from harry_takeover import triggered as harry_trigger, without_suffix as harry_untag, tagged_entries, tagged_preferences, takeover_reply, adam_target, adam_signoff
+from harry_takeover import triggered as harry_trigger, without_suffix as harry_untag, tagged_entries, tagged_preferences, takeover_reply, adam_target, tom_target, invited_flirting, SignoffRotation
 from runtime_guard import RuntimeMonitor, route_question, code_check, arithmetic_discrepancies, project_request, paused_topic, attachment_guidance
 from adaptive import deep_requested, deep_allowed, safe_memory, safe_turn, group_context, available_mib, host_available_mib
 from operations import DAVE_VERSION, AdminDashboard, backup_database, minecraft_status
@@ -23,7 +23,9 @@ from social_links import social_preview
 from entertainment import ConversationGames, GroupQuiz
 from mentions import ExplicitMentions, parse_request
 from brain import (DaveIdentity, CANON, character_lore_topic, local_reasoning, reasoning_instruction,
-                   referential_followup, joke_request, quick_joke, selfie_requested, gift_photo_requested, wave_video_requested)
+                   referential_followup, joke_request, quick_joke, selfie_requested, gift_photo_requested, wave_video_requested, song_requested, corner_photo_requested, ogre_gag_requested)
+from long_writing import writing_request, write_to_length
+from joke_library import JokeRotation
 from instant_banter import instant_intent, instant_reply, aircraft_preference_reply, top_bottom_reply
 from companion import utility, local_now, companion_instruction, natural_reminder, natural_episode
 from calculator import CalculationError, calculate_request, chat_calculation, binary_to_text, hex_to_text, base64_to_text, text_to_base64, auto_decode_text, DECODED_TEXT_PREFIX, BASE64_ENCODED_PREFIX
@@ -67,6 +69,10 @@ _CHARACTER_MEDIA = {
                {".png", ".jpg", ".jpeg", ".webp"}, "Dave_Selfie"),
     "present": ("DAVE_PRESENT_PATH", "/data/Dave_Christmas_Present.png", "Dave_Christmas_Present.jpg",
                 {".png", ".jpg", ".jpeg", ".webp"}, "Dave_Christmas_Present"),
+    "corner": ("DAVE_CORNER_PHOTO_PATH", "/data/Dave_Corner_Comedy.jpg", "Dave_Corner_Comedy.jpg",
+               {".png", ".jpg", ".jpeg", ".webp"}, "Dave_Corner_Comedy"),
+    "song": ("DAVE_SONG_PATH", "/data/Dave_Song.mp3", "Dave_Empty_Sofa.mp3",
+             {".mp3", ".wav", ".ogg", ".m4a"}, "Dave_Empty_Sofa"),
     "wave": ("DAVE_WAVE_VIDEO_PATH", "/data/Dave_Wave.mp4", "Dave_Wave.mp4",
              {".mp4"}, "Dave_Wave"),
 }
@@ -195,6 +201,8 @@ class DodgyDaveBot(commands.Bot):
         self.ai = None
         self.research = ResearchClient(RESEARCH_SETTINGS)
         self.games = ConversationGames()
+        self.joke_rotation = JokeRotation()
+        self.signoff_rotation = SignoffRotation()
         self.group_quiz = GroupQuiz()
         self.research_presentation = ResearchPresentation()
         self.explicit_mentions = ExplicitMentions()
@@ -728,7 +736,7 @@ class DodgyDaveBot(commands.Bot):
         # High-confidence standalone encoded data is itself a direct request in Dave's channel.
         auto_decoded = auto_decode_text(content) if not getattr(message,"attachments",None) else None
         if ADDRESS_ONLY:
-            if not (named or mentioned or reply_to_dave or images or harry_trigger(content) or auto_decoded):
+            if not (named or mentioned or reply_to_dave or images or harry_trigger(content) or auto_decoded or ogre_gag_requested(content)):
                 if media_enabled("DAVE_SPONTANEOUS"):
                     key=(message.channel.id,message.author.id)
                     if stop_banter_reply(content):
@@ -784,6 +792,10 @@ class DodgyDaveBot(commands.Bot):
         translation = translation_request(content) if binary_result is None else None
         adult_kind = adult_request(content) if binary_result is None and translation is None else None
         bare_disagreement = bool(re.fullmatch(r"(?:(?:hey|hi|oi)\s+)?(?:dave[,!: ]+)?i don['’]t think so(?:[, ]+dave)?[.!?]*", content, re.I))
+        long_write = writing_request(content) if (binary_result is None and translation is None and adult_kind is None
+            and len(content)<=MAX_INPUT_CHARS and not getattr(message,"attachments",None)
+            and not re.search(r"\b(?:privately|dm me|private message)\b",content,re.I)) else None
+        ogre_gag = binary_result is None and translation is None and adult_kind is None and ogre_gag_requested(content)
         morning_choice = greeting_choice(content)
         harry_cameo = harry_trigger(content)
         memory_choice = memory_control(content) or (memory_control(harry_untag(content)) if harry_cameo else None)
@@ -800,7 +812,7 @@ class DodgyDaveBot(commands.Bot):
             await asyncio.to_thread(self.memory.set_spontaneous,user_key,False)
         mention_request = parse_request(content, self.user.id if self.user else 0)
         stopping_mentions = mention_request and mention_request[0] == "stop"
-        if wait > 0 and binary_result is None and translation is None and not bare_disagreement and not harry_cameo and boundary_reply is None and not stopping_mentions and not phrase_choice and morning_choice is None and memory_choice is None and feedback is None and not retry_choice and not followup(content) and not message.reference and not style_choice and not review_choice and not friendship_remove and not research_requested and not explicit_save(content) and not memory_request(content) and not recall_label(clean_memory_text(content)):
+        if wait > 0 and binary_result is None and translation is None and not bare_disagreement and not ogre_gag and not long_write and not joke_request(content) and not harry_cameo and boundary_reply is None and not stopping_mentions and not phrase_choice and morning_choice is None and memory_choice is None and feedback is None and not retry_choice and not followup(content) and not message.reference and not style_choice and not review_choice and not friendship_remove and not research_requested and not explicit_save(content) and not memory_request(content) and not recall_label(clean_memory_text(content)):
             if re.match(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave(?:[,!: ]|$)", message.content, re.I):
                 await message.reply("Give me a second between new questions, or reply to my answer to continue.",
                                     mention_author=False, allowed_mentions=discord.AllowedMentions.none())
@@ -837,7 +849,7 @@ class DodgyDaveBot(commands.Bot):
 
             # Users see the privacy terms at entry; no unsolicited recording/memory notice.
             # A persisted opt-out is never overridden, and DAVE_AUTO_PROFILE=false still disables enrolment.
-            if memory_choice is None and binary_result is None and translation is None and adult_kind is None and not bare_disagreement:
+            if memory_choice is None and binary_result is None and translation is None and adult_kind is None and not bare_disagreement and not ogre_gag:
                 await asyncio.to_thread(self.memory.enroll_under_terms,user_key)
             preview = None
             turn_started = time.monotonic()
@@ -959,6 +971,22 @@ class DodgyDaveBot(commands.Bot):
                     self.monitor.record(user_key,"adult discussion",model,time.monotonic()-turn_started)
                     self.chat_replies += 1
                     return
+                if reply is None and ogre_gag:
+                    await self.deliver(message,user_key,"It’s all ogre now 😉")
+                    self.monitor.record(user_key,"ogre gag","deterministic",time.monotonic()-turn_started)
+                    self.chat_replies += 1
+                    return
+                if reply is None and long_write is not None and not harry_cameo and memory_choice is None and not research_requested:
+                    def writing_headroom():
+                        free = host_available_mib()
+                        return free is None or free >= 256
+                    if not writing_headroom():
+                        raise InferenceError("memory")
+                    async with message.channel.typing(), long_progress():
+                        reply = await write_to_length(long_write, ask_ollama, model=OLLAMA_MODEL,
+                            max_tokens=MAX_GENERATION_TOKENS, context=INFERENCE_SETTINGS.context,
+                            timeout=INFERENCE_SETTINGS.timeout, can_continue=writing_headroom)
+                    route, answered_model = "long-form writing", OLLAMA_MODEL
                 if reply is None and bare_disagreement:
                     await self.deliver(message,user_key,"Fair point. Which question or part of my answer should I recheck? I don't want to guess.")
                     self.monitor.record(user_key,"clarification","deterministic",time.monotonic()-turn_started)
@@ -991,15 +1019,30 @@ class DodgyDaveBot(commands.Bot):
                     wants_selfie = selfie_requested(content)
                     wants_gift_photo = gift_photo_requested(content)
                     wants_wave = wave_video_requested(content)
-                    if wants_selfie or wants_gift_photo or wants_wave:
-                        kind = "wave" if wants_wave else "selfie" if wants_selfie else "present"
+                    wants_song = song_requested(content)
+                    wants_corner = corner_photo_requested(content)
+                    if wants_selfie or wants_gift_photo or wants_wave or wants_song or wants_corner:
+                        kind = "corner" if wants_corner else "song" if wants_song else "wave" if wants_wave else "selfie" if wants_selfie else "present"
                         if kind == "selfie":
                             character_attachment, attachment_filename = rotating_selfie(self.selfie_index)
                             if character_attachment:
                                 self.selfie_index += 1
                         else:
                             character_attachment, attachment_filename = character_media(kind)
-                        if wants_wave:
+                        if wants_corner:
+                            store_exchange = False
+                            reply = ("Harry's going to have words with me about this one, mush! 😉 "
+                                     "(A fictional comedy sketch, not a real service.)"
+                                     if character_attachment else "My corner comedy photo isn't installed yet, mate.")
+                            route, answered_model = "character comedy photo", "deterministic"
+                        elif wants_song:
+                            store_exchange = False
+                            reply = ("Ladies and gentlemen, presenting my original instrumental ballad, The Empty Sofa. "
+                                     "Imagine me dramatically performing it, mush! 🎹"
+                                     if character_attachment else
+                                     "My song file isn't installed yet, mate.")
+                            route, answered_model = "character song", "deterministic"
+                        elif wants_wave:
                             store_exchange = False
                             reply = ("Iye mush, I'm a real bot, not a human! Here's my AI-generated character giving you a wave. 👋"
                                      if character_attachment else
@@ -1450,10 +1493,13 @@ class DodgyDaveBot(commands.Bot):
                         self.reply_owners.get(parent.id) == user_key)
                     if reply is None and not retry_previous_answer and (not message.reference or own_bot_reference):
                         reply = aircraft_preference_reply(content, profile, PERSONALITY, prior_user)
-                    if reply is None and not retry_previous_answer and not followup(content) and not reference and INSTANT_BANTER and not fact and (not message.reference or own_bot_reference):
+                    if reply is None and joke_request(content) and not retry_previous_answer and INSTANT_BANTER and not fact:
                         reply = quick_joke(content, profile, PERSONALITY, prior_user,
-                                           [m["content"] for m in recent if m["role"] == "assistant"])
+                                           [m["content"] for m in recent if m["role"] == "assistant"],
+                                           rotation=self.joke_rotation, channel=message.channel.id)
                         local_banter = reply is not None
+                        if local_banter:
+                            route, answered_model = "local joke library", "deterministic"
                     if (reply is None and not retry_previous_answer and not followup(content) and not reference and INSTANT_BANTER and not fact and
                             (not message.reference or own_bot_reference)):
                         reply = instant_reply(content, profile, PERSONALITY, prior_user,
@@ -1716,18 +1762,35 @@ class DodgyDaveBot(commands.Bot):
                         reply += "\n**Independent arithmetic check found a discrepancy:**\n" + "\n".join(discrepancies)
                 if route == "local fallback":
                     reply += "\n*(Free cloud unavailable for this request; answered locally.)*"
-                # Adam's fictional running joke is presentation only. Never alter privacy,
-                # administrative, serious or Harry takeover replies, nor source receipts.
-                if (adam_target(message.author,os.getenv("DAVE_ADAM_USER_ID","").strip(),
-                                os.getenv("DAVE_ADAM_USERNAME","adamtheduke_").strip())
-                    and store_exchange and not harry_cameo and not memory_choice
+                # Rotate one fictional sign-off per ordinary response, never a
+                # per-sentence alteration. Exact account matching; no display-name targeting.
+                is_adam = adam_target(message.author,os.getenv("DAVE_ADAM_USER_ID","").strip(),
+                                      os.getenv("DAVE_ADAM_USERNAME","adamtheduke_").strip())
+                is_tom = tom_target(message.author,os.getenv("DAVE_TOM_USER_ID","").strip(),
+                                    os.getenv("DAVE_TOM_USERNAME","thomaswilk").strip())
+                who = "adam" if is_adam else "tom" if is_tom else None
+                if who and style_choice in {("banter","yes"),("banter","no")}:
+                    self.signoff_rotation.set_blocked(who,style_choice==("banter","no"))
+                if who and boundary_reply:
+                    self.signoff_rotation.set_blocked(who,True)
+                if (who and store_exchange and not harry_cameo and not memory_choice
                     and not review_choice and not phrase_choice and not style_choice
                     and not serious_context(content, ()) and not boundary_reply
-                    and route not in {"research", "media or webpage", "visual follow-up"}
+                    and not explicit_save(content) and not memory_request(content)
+                    and not character_attachment
+                    and route not in {"research", "media or webpage", "visual follow-up", "long-form writing"}
                     and not source_followup(content)):
-                    adam_profile = await asyncio.to_thread(self.memory.facts,user_key)
-                    if adam_profile.get("banter") not in {"no","mild"} and adam_profile.get("mode") != "supportive":
-                        reply = adam_signoff(reply)
+                    signoff_profile = await asyncio.to_thread(self.memory.facts,user_key)
+                    recent_signoff = await asyncio.to_thread(self.memory.recent,user_key,4)
+                    recent_signoff_users = [m["content"] for m in recent_signoff if m["role"] == "user"]
+                    if not serious_context(content,recent_signoff_users) and signoff_profile.get("banter") not in {"no","mild"} and signoff_profile.get("mode") not in {"supportive","technical"}:
+                        if is_adam:
+                            reply = self.signoff_rotation.decorate("adam",reply)
+                        elif (chat_policy(content).intent == "chat" and
+                              (signoff_profile.get("banter")=="yes" or invited_flirting(content))):
+                            # A third party cannot opt Tom into flirting. His own
+                            # explicit invitation or existing banter preference is required.
+                            reply = self.signoff_rotation.decorate("tom",reply)
                 if character_attachment:
                     attachment = discord.File(str(character_attachment), filename=attachment_filename)
                     try:

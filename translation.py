@@ -25,19 +25,30 @@ _PATTERNS = [
     re.compile(_PREFIX + r"translate\s+(?P<text>.+?)\s+(?:from\s+(?P<source>" + _LANGUAGE + r")\s+)?(?:in)?to\s+" + _TARGET + r"[.!?]*$", re.I | re.S),
     re.compile(_PREFIX + r"how\s+do\s+(?:you|i)\s+say\s+(?P<text>.+?)\s+in\s+" + _TARGET + r"[.!?]*$", re.I | re.S),
 ]
+# Explicit target forms must win over the default-English forms.
+_DEFAULT_PATTERNS = [
+    re.compile(_PREFIX + r"translate\s+(?:this\s+)?from\s+(?P<source>" + _LANGUAGE + r")\s*[:?,.-]\s*(?P<text>.*)$",re.I|re.S),
+    re.compile(_PREFIX + r"translate\b(?:\s+(?:this|that|the following)(?=\s|[:?!.,-]|$))?\s*[:?,.-]?\s*(?P<text>.*)$",re.I|re.S),
+]
 TRANSLATION_PREFIX = "Approximate local translation"
 
 def translation_request(text):
-    for pattern in _PATTERNS:
+    for pattern in _PATTERNS + _DEFAULT_PATTERNS:
         match = pattern.fullmatch(text.strip())
         if match:
             data = match.groupdict()
             value = data["text"].strip()
+            # Do not reinterpret an unsupported language directive as source text.
+            if pattern in _DEFAULT_PATTERNS and re.match(r"^(?:from|into|to)\s+",value,re.I):
+                return {"target":"English","source":"Auto-Detect","text":"",
+                        "error":"I couldn't identify that language instruction. Try 'translate to English: [text]'."}
+            if value.casefold() in {"this","that","the following"}:
+                value = ""
             for left, right in (('"','"'), ("'","'"), ("“","”"), ("‘","’")):
                 if value.startswith(left) and value.endswith(right) and len(value)>1:
                     value = value[1:-1]
                     break
-            return {"target":data["target"].title(), "source":(data.get("source") or "auto-detect").title(), "text":value}
+            return {"target":(data.get("target") or "English").title(), "source":(data.get("source") or "auto-detect").title(), "text":value}
     return None
 
 # Small, reusable glossary of Icelandic expressions; no person-specific
@@ -87,7 +98,11 @@ def _format_translation(request,translated,note=""):
     return f"{TRANSLATION_PREFIX} ({request['target']}{note}):\n```text\n{literal}\n```"
 
 async def translate_local(ask, request, model, *, review_model=None, can_review=None, reviewed_models=None):
-    if not request["text"] or len(request["text"])>600:
+    if request.get("error"):
+        return request["error"]
+    if not request["text"]:
+        return "Send me the text you want translated. If you don't specify a target language, I'll translate into English."
+    if len(request["text"])>600:
         return "Please send 1–600 characters of text per translation."
     hints=translation_hints(request)
     instructions=("You are a meaning-preserving translator. Translate the supplied text into the target language, "
