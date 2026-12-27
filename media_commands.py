@@ -7,7 +7,7 @@ import re
 from contextlib import suppress
 import discord
 from media import MediaError, MAX_IMAGE, MAX_VIDEO, MAX_DOCUMENT, MAX_AUDIO, document_text, speech_wav, video_frames, SpeakerCapture, prepare_image, image_text, recognise, british_wav, enabled
-from ollama_client import InferenceError, fit_prediction
+from ollama_client import InferenceError, fit_prediction, OllamaClient
 from public_web import fetch_public_text, WebError
 from adaptive import available_mib
 from chat_policy import SYSTEM_PROMPT
@@ -24,6 +24,20 @@ def register(bot, ask, identity, channel_id):
         available=available_mib()
         if available is None or available < max(512,int(os.getenv("DAVE_MEDIA_MIN_AVAILABLE_MIB","2048"))):
             raise MediaError("The NAS is low on memory; media is temporarily paused.")
+    async def vision_resource_check(model):
+        # A warm model requires inference workspace, not another full weight load.
+        if isinstance(bot.ai, OllamaClient) and model in bot.ai.resident_models:
+            try:
+                loaded = await bot.ai.loaded_models(bot.session)
+                if model in loaded:
+                    available = available_mib()
+                    if available is None or available < max(768, int(os.getenv("DAVE_RESIDENT_VISION_MIN_MIB", "1024"))):
+                        raise MediaError("The NAS is low on memory; vision is temporarily paused.")
+                    return
+            except InferenceError:
+                pass
+        resource_check()
+
     def light_resource_check():
         available = available_mib()
         if available is None or available < 640:
@@ -147,9 +161,11 @@ def register(bot, ask, identity, channel_id):
                 # Local vision is the preferred route, including private photos.
                 if not reply and model:
                     try:
-                        resource_check()
+                        await vision_resource_check(model)
                         encoded = await asyncio.to_thread(prepare_image, raw)
                         reply = await bot.ai.describe_image(bot.session, model, encoded, question)
+                        if hasattr(interaction, "_dave_media_model"):
+                            interaction._dave_media_model = model
                     except (MediaError, InferenceError):
                         pass  # OCR remains available without another vision model.
                 if not reply and nonpersonal and bot.cloud.enabled:
@@ -224,7 +240,7 @@ def register(bot, ask, identity, channel_id):
                 if not reply:
                     if not model:
                         raise MediaError("Cloud video analysis is unavailable; no local vision model is configured.")
-                    resource_check()
+                    await vision_resource_check(model)
                     at, image = frames[len(frames)//2]
                     reply = await bot.ai.describe_image(bot.session, model, image, "Describe this single video frame.")
                     reply = f"Local analysis of one frame at {at:.1f}s only (no audio): " + reply
@@ -394,3 +410,4 @@ def register(bot, ask, identity, channel_id):
         "read_document":read_document,"analyse_transcript":analyse_transcript,
         "summarise_page":summarise_page,"transcribe_audio":transcribe_audio,
         "say":speak,"voice_listen":listen}.items()}}
+

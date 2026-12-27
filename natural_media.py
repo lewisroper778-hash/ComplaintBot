@@ -62,13 +62,20 @@ class PendingMedia:
         self.clear(key)
         return kind,attachment,question,private
 
+class MediaReply(str):
+    def __new__(cls, text, model):
+        obj = super().__new__(cls, text)
+        obj.model = model
+        return obj
+
+
 class ChatResult:
     """Transport-independent callback response; not sent to Discord until the chat handler delivers it."""
     def __init__(self,message):
         self.parts=[]
         self.message=message
         self.interaction=SimpleNamespace(guild=getattr(message,"guild",None),channel_id=message.channel.id,
-            user=message.author,response=SimpleNamespace(send_message=self.send,defer=self.defer),
+            user=message.author,_dave_media_model=None,response=SimpleNamespace(send_message=self.send,defer=self.defer),
             followup=SimpleNamespace(send=self.send))
     async def send(self,text,**kwargs):
         # The real-time listening indicator must arrive before capture begins.
@@ -80,7 +87,9 @@ class ChatResult:
     async def defer(self,**kwargs):
         pass
     def text(self):
-        return "\n\n".join(self.parts) or "I couldn't finish that media request."
+        text = "\n\n".join(self.parts) or "I couldn't finish that media request."
+        model = self.interaction._dave_media_model
+        return MediaReply(text, model) if model else text
 
 def _ask_page(text):
     match=re.search(r"https://[^\s<>]+",text)
@@ -155,3 +164,4 @@ async def run_natural(bot,message,text,key):
     result=ChatResult(message)
     await method(result.interaction,*args)
     return result.text(),private
+
