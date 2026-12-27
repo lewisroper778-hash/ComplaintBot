@@ -11,6 +11,7 @@ from contextlib import suppress, asynccontextmanager
 from collections import defaultdict, OrderedDict
 
 from cloud_client import FreeCloud, prefer_cloud
+from harry_takeover import triggered as harry_trigger, without_suffix as harry_untag, tagged_entries, tagged_preferences, takeover_reply
 from runtime_guard import RuntimeMonitor, route_question, code_check, arithmetic_discrepancies, project_request, paused_topic, attachment_guidance
 from adaptive import deep_requested, deep_allowed, safe_memory, safe_turn, group_context, available_mib, host_available_mib
 from operations import DAVE_VERSION, AdminDashboard, backup_database, minecraft_status
@@ -692,7 +693,7 @@ class DodgyDaveBot(commands.Bot):
             reply_to_dave = bool(bot_id and getattr(getattr(ref, "author", None), "id", 0) == bot_id)
             named = re.match(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave(?:[,!: ]|$)", content, re.I)
             tagged = bool(bot_id and re.match(rf"^<@!?{bot_id}>", content))
-            if not (named or tagged or reply_to_dave or images):
+            if not (named or tagged or reply_to_dave or images or harry_trigger(content)):
                 if media_enabled("DAVE_SPONTANEOUS"):
                     key=(message.channel.id,message.author.id)
                     if stop_banter_reply(content):
@@ -728,7 +729,8 @@ class DodgyDaveBot(commands.Bot):
         wait = COOLDOWN_SECONDS - (now - previous) if previous is not None else 0
 
         morning_choice = greeting_choice(content)
-        memory_choice = memory_control(content)
+        harry_cameo = harry_trigger(content)
+        memory_choice = memory_control(content) or (memory_control(harry_untag(content)) if harry_cameo else None)
         feedback = learning_feedback(content)
         retry_choice = retry_request(content)
         style_choice = style_request(content)
@@ -736,13 +738,13 @@ class DodgyDaveBot(commands.Bot):
         friendship_remove = friendship_retraction(content)
         research_requested,research_query = explicit_research(content)
         phrase_choice = phrase_request(content)
-        boundary_reply = stop_banter_reply(content)
+        boundary_reply = stop_banter_reply(content) or (stop_banter_reply(harry_untag(content)) if harry_cameo else None)
         if boundary_reply:
             self.spontaneous.set(user_key, False)
             await asyncio.to_thread(self.memory.set_spontaneous,user_key,False)
         mention_request = parse_request(content, self.user.id if self.user else 0)
         stopping_mentions = mention_request and mention_request[0] == "stop"
-        if wait > 0 and boundary_reply is None and not stopping_mentions and not phrase_choice and morning_choice is None and memory_choice is None and feedback is None and not retry_choice and not followup(content) and not message.reference and not style_choice and not review_choice and not friendship_remove and not research_requested and not explicit_save(content) and not memory_request(content) and not recall_label(clean_memory_text(content)):
+        if wait > 0 and not harry_cameo and boundary_reply is None and not stopping_mentions and not phrase_choice and morning_choice is None and memory_choice is None and feedback is None and not retry_choice and not followup(content) and not message.reference and not style_choice and not review_choice and not friendship_remove and not research_requested and not explicit_save(content) and not memory_request(content) and not recall_label(clean_memory_text(content)):
             if re.match(r"^(?:(?:hey|hi|oi)\s+)?(?:dodgy\s+)?dave(?:[,!: ]|$)", message.content, re.I):
                 await message.reply("Give me a second between new questions, or reply to my answer to continue.",
                                     mention_author=False, allowed_mentions=discord.AllowedMentions.none())
@@ -852,6 +854,29 @@ class DodgyDaveBot(commands.Bot):
                 refusal = missile_refusal(original_content, getattr(message.author, "name", ""))
                 store_exchange = refusal is None
                 reply = refusal or (None if style_choice else boundary_reply)
+                if reply is None and harry_cameo and memory_choice is None:
+                    store_exchange = False
+                    entries, skipped = tagged_entries(original_content)
+                    enabled = await asyncio.to_thread(self.memory.profile_enabled,user_key)
+                    profile = await asyncio.to_thread(self.memory.facts,user_key) if enabled else {}
+                    reply = takeover_reply(profile, serious=serious_context(content, ()) or PERSONALITY.swearing < 40)
+                    if entries and enabled:
+                        try:
+                            saved, unchanged, conflicts = await asyncio.to_thread(self.memory.learn,user_key,entries,replace=False)
+                            # Only teach structured preferences when their sentence was successfully retained
+                            # (or already present). Keep ordinary explicit correction behaviour.
+                            retained = {e.field for e in saved}
+                            if unchanged:
+                                retained.update(t for t,_,_ in await asyncio.to_thread(self.memory.episodes,user_key))
+                            preferences = tagged_preferences([e for e in entries if e.field in retained])
+                            if preferences:
+                                await asyncio.to_thread(self.memory.learn,user_key,preferences,replace=True)
+                            reply += f"\n*Dave's memory: {len(saved)} saved, {unchanged} already saved, {skipped + conflicts} skipped.*"
+                        except ValueError:
+                            reply += "\n*Dave's memory: nothing saved; the memory profile or privacy limits prevented it.*"
+                    elif entries or skipped:
+                        reply += "\n*Dave's memory: nothing saved (memory disabled or sentence not eligible).*"
+                    route, answered_model = "Harry fictional cameo", "deterministic"
                 if reply is None and not getattr(message, "attachments", None):
                     wants_selfie = selfie_requested(content)
                     wants_gift_photo = gift_photo_requested(content)
@@ -2011,6 +2036,7 @@ async def memory_help_command(interaction: discord.Interaction):
         "Say 'Dave, remember my favourite aircraft is A321' or use /remember.\n"
         "/learn — attach a UTF-8 TXT with one preference per line. Example: occupation: cabin crew. "
         "For extra notes use note: project = Minecraft city.\n"
+        "End a short non-sensitive sentence with okay daddy to save it as a tagged note; the fictional Harry cameo is not stored.\n"
         "/memories and /episodes — inspect privately; /memory_search — find a specific topic.\n"
         "/recover_memories — preview eligible older declarations, then confirm if desired.\n"
         "/forget_fact or /forget_episode — remove individual items; /forget confirm:true — erase your stored channel memory. "
