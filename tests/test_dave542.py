@@ -78,6 +78,7 @@ class AssetDiscordTests(unittest.IsolatedAsyncioTestCase):
         with tempfile.TemporaryDirectory() as folder:
             path=Path(folder)/"photo.png"; Image.new("RGB",(32,32),"red").save(path)
             instance=bot.DodgyDaveBot()
+            instance.photo_rotation.shuffle = lambda items: items.reverse()
             instance.memory=ConversationMemory(Path(folder)/"memory.db",automatic=True)
             instance.memory.initialize()
             instance.process_commands=AsyncMock()
@@ -123,3 +124,4 @@ class AssetDiscordTests(unittest.IsolatedAsyncioTestCase):
                 ai.assert_awaited_once()
                 self.assertIn("It is turquoise",str(ai.call_args.args[0]))
                 research.assert_not_awaited()
+

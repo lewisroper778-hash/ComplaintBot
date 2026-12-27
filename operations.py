@@ -11,7 +11,7 @@ from contextlib import closing
 from aiohttp import web
 from adaptive import available_mib
 
-DAVE_VERSION = "5.6.5"
+DAVE_VERSION = "5.6.6"
 
 def backup_database(path, retain=3):
     path=Path(path)

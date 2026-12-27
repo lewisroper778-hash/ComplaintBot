@@ -87,6 +87,7 @@ class DiscordWave544(unittest.IsolatedAsyncioTestCase):
             yield
         with tempfile.TemporaryDirectory() as folder:
             instance = bot.DodgyDaveBot()
+            instance.photo_rotation.shuffle = lambda items: items.reverse()
             instance.memory = ConversationMemory(Path(folder) / "memory.db", automatic=True)
             instance.memory.initialize()
             instance.process_commands = AsyncMock()
@@ -122,3 +123,4 @@ class DiscordWave544(unittest.IsolatedAsyncioTestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

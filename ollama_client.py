@@ -354,7 +354,11 @@ class OllamaClient:
                 async with session.post(f"{self.url}/api/chat", json=payload) as response:
                     body = await response.json(content_type=None)
                     if response.status >= 400 or not isinstance(body, dict) or body.get("error"):
-                        raise InferenceError("server", response.status)
+                        detail = str(body.get("error", "") if isinstance(body,dict) else "").lower()
+                        kind = ("model" if response.status == 404 else
+                                "busy" if response.status in (429,503) else
+                                "memory" if any(word in detail for word in ("out of memory","failed to load model","runner process","signal: killed")) else "server")
+                        raise InferenceError(kind, response.status)
                     message = body.get("message")
                     answer = final_answer(message.get("content")) if isinstance(message, dict) else ""
                     if not answer:

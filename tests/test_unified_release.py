@@ -102,6 +102,7 @@ class UnifiedDiscordTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(b.memory.facts(key), {"favourite_aircraft": "A321", "favourite_colour": "blue"})
                 self.assertTrue(b.memory.opted_out(other))
                 self.assertEqual(b.memory.facts(other), {})
+                b.photo_rotation.shuffle = lambda items: items.reverse()
                 for q, name in (("Send me a selfie", "Dave_Selfie.png"),
                                 ("Show me what Harry got you for Christmas", "Dave_Christmas_Present.png")):
                     message = msg(q, 23)
@@ -120,3 +121,4 @@ class UnifiedDiscordTests(unittest.IsolatedAsyncioTestCase):
                 self.assertLessEqual(sum(map(message_cost, packed)) + budget + 96, 4096)
                 research.assert_not_awaited()
                 b.cloud_answer_for_message.assert_not_awaited()
+

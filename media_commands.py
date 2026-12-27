@@ -14,7 +14,7 @@ from chat_policy import SYSTEM_PROMPT
 from collaboration_brain import review_image
 from calculator import chat_calculation
 from companion import utility
-from brain import local_reasoning, screenshot_caption_mode, screenshot_echo, screenshot_family_reply
+from brain import local_reasoning, screenshot_caption_mode, screenshot_echo, screenshot_family_reply, character_lore_topic, canon_reply
 from artwork_match import matches_artwork, identity_question, RESPONSE as ARTWORK_REPLY, UNKNOWN as ARTWORK_UNKNOWN
 from personality import PersonalitySettings, tone_instruction
 
@@ -135,12 +135,16 @@ def register(bot, ask, identity, channel_id):
         identity_requested = identity_question(question)
         # Even without OCR/vision, explicit identity checks and ordinary bare
         # chat uploads can compare approved artwork. No model or cloud needed.
-        artwork_only = identity_requested or question.strip().casefold() == "please look at this attachment."
+        spouse_identity = character_lore_topic(question) == "harry_photo_identity"
+        artwork_only = spouse_identity or identity_requested or question.strip().casefold() == "please look at this attachment."
         if not allowed(interaction):
             await interaction.response.send_message("Image understanding is unavailable in this channel.", ephemeral=True)
             return
         if not (artwork_only or model or ocr_enabled or (bot.cloud.enabled and nonpersonal)):
             await interaction.response.send_message("Image understanding is disabled or unavailable here.", ephemeral=True)
+            return
+        if spouse_identity:
+            await interaction.response.send_message(canon_reply("harry_photo_identity",True),ephemeral=True,allowed_mentions=discord.AllowedMentions.none())
             return
         if image.size > MAX_IMAGE:
             await interaction.response.send_message("Image exceeds the 4 MiB limit.", ephemeral=True)
@@ -151,6 +155,7 @@ def register(bot, ask, identity, channel_id):
                 light_resource_check()
                 raw = await asyncio.wait_for(image.read(), 15)
                 reply = None
+                vision_failure = None
                 # Recognise the composition of approved fictional art, never
                 # identify faces or let an image/filename teach a new identity.
                 # Explicit transcription remains available as before.
@@ -171,8 +176,12 @@ def register(bot, ask, identity, channel_id):
                             bot.collaboration_status = status
                         if hasattr(interaction, "_dave_media_model"):
                             interaction._dave_media_model = " → ".join(models)
-                    except (MediaError, InferenceError):
-                        pass  # OCR remains available without another vision model.
+                    except (MediaError, InferenceError) as exc:
+                        vision_failure = (str(exc) if isinstance(exc,MediaError) else exc.user_message)
+                        # OCR remains available. Keep the real failure reason, not an
+                        # incorrect claim that no model was configured.
+                        if hasattr(interaction,"_dave_media_model"):
+                            interaction._dave_media_model = model + " (unavailable)"
                 if not reply and nonpersonal and bot.cloud.enabled:
                     encoded = await asyncio.to_thread(prepare_image, raw)
                     reply = await bot.cloud.image(bot.session, encoded, question, nonpersonal=True)
@@ -187,9 +196,10 @@ def register(bot, ask, identity, channel_id):
                         except (MediaError, InferenceError):
                             reply = "I found readable text in the screenshot, but my local chat model isn't available to interpret it right now."
                     else:
-                        reply = "I can read screenshots with text, but I can't reliably describe this photo without a local vision model."
+                        reply = (f"Local vision was unavailable: {vision_failure} I couldn't reliably describe this photo using OCR alone."
+                                 if vision_failure else "Local vision is not configured. I can read screenshots with text, but I can't reliably describe this photo.")
                 if not reply:
-                    reply = "Image understanding is unavailable at the moment."
+                    reply = f"Local vision was unavailable: {vision_failure}" if vision_failure else "Image understanding is unavailable at the moment."
             await interaction.followup.send(reply[:1900], ephemeral=True, allowed_mentions=discord.AllowedMentions.none())
         except Exception as exc:
             await error(interaction, exc)
