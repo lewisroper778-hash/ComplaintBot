@@ -923,10 +923,22 @@ class DodgyDaveBot(commands.Bot):
                         raise InferenceError("memory")
                     resident = getattr(self.ai, "resident_models", ())
                     model = "qwen3.5:2b" if "qwen3.5:2b" in resident else OLLAMA_MODEL
+                    reviewer = next((item for item in (OLLAMA_MODEL,"nemotron-3.5-bolt:e2b","qwen3.5:2b")
+                                     if item!=model and item in resident),None)
+                    reviewed_models = []
+                    async def can_review_translation():
+                        # Sequential only; no new load, no competition with queued work.
+                        remaining = host_available_mib()
+                        if remaining is None or remaining < 768 or getattr(self.ai,"_admitted",0):
+                            return False
+                        if not self.session or not hasattr(self.ai,"loaded_models"):
+                            return False
+                        return reviewer in await self.ai.loaded_models(self.session)
                     async with message.channel.typing(), long_progress():
-                        translated = await translate_local(ask_ollama, translation, model)
+                        translated = await translate_local(ask_ollama, translation, model,
+                            review_model=reviewer,can_review=can_review_translation,reviewed_models=reviewed_models)
                     await self.deliver(message,user_key,translated,preview)
-                    self.monitor.record(user_key,"local translation",model,time.monotonic()-turn_started)
+                    self.monitor.record(user_key,"local translation"," → ".join([model]+reviewed_models),time.monotonic()-turn_started)
                     self.chat_replies += 1
                     return
                 if reply is None and adult_kind is not None:
