@@ -11,7 +11,7 @@ from contextlib import suppress, asynccontextmanager
 from collections import defaultdict, OrderedDict
 
 from cloud_client import FreeCloud, prefer_cloud
-from harry_takeover import triggered as harry_trigger, without_suffix as harry_untag, tagged_entries, tagged_preferences, takeover_reply
+from harry_takeover import triggered as harry_trigger, without_suffix as harry_untag, tagged_entries, tagged_preferences, takeover_reply, adam_target, adam_signoff
 from runtime_guard import RuntimeMonitor, route_question, code_check, arithmetic_discrepancies, project_request, paused_topic, attachment_guidance
 from adaptive import deep_requested, deep_allowed, safe_memory, safe_turn, group_context, available_mib, host_available_mib
 from operations import DAVE_VERSION, AdminDashboard, backup_database, minecraft_status
@@ -1598,6 +1598,18 @@ class DodgyDaveBot(commands.Bot):
                         reply += "\n**Independent arithmetic check found a discrepancy:**\n" + "\n".join(discrepancies)
                 if route == "local fallback":
                     reply += "\n*(Free cloud unavailable for this request; answered locally.)*"
+                # Adam's fictional running joke is presentation only. Never alter privacy,
+                # administrative, serious or Harry takeover replies, nor source receipts.
+                if (adam_target(message.author,os.getenv("DAVE_ADAM_USER_ID","").strip(),
+                                os.getenv("DAVE_ADAM_USERNAME","adamtheduke_").strip())
+                    and store_exchange and not harry_cameo and not memory_choice
+                    and not review_choice and not phrase_choice and not style_choice
+                    and not serious_context(content, ()) and not boundary_reply
+                    and route not in {"research", "media or webpage", "visual follow-up"}
+                    and not source_followup(content)):
+                    adam_profile = await asyncio.to_thread(self.memory.facts,user_key)
+                    if adam_profile.get("banter") not in {"no","mild"} and adam_profile.get("mode") != "supportive":
+                        reply = adam_signoff(reply)
                 if character_attachment:
                     attachment = discord.File(str(character_attachment), filename=attachment_filename)
                     try:

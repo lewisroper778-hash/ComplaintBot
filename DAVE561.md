@@ -18,3 +18,16 @@ this feature; no changes to database schema or Ollama settings.
 
 Use /episodes or /memory_search to inspect notes, /forget_episode to remove
 individual notes, or the normal memory opt-out command. No cloud calls.
+
+Adam's normal chat responses use the “Okay, Daddy.” sign-off on prose sentences.
+The exact Discord account username defaults to adamtheduke_ (from the supplied
+screenshot); set DAVE_ADAM_USER_ID to Adam's numeric Discord user ID to ensure
+the correct account. No display-name matching. Serious replies, controls,
+source receipts, code and Harry's own cameo remain undecorated. Adam can say
+“stop calling me daddy” to disable the joke through his banter preferences.
+Dave ignores his own messages, so decorated output cannot trigger another cameo.
+
+The bat-and-ball puzzle now has an exact deterministic solver for the supported
+currency/wording pattern; it calculates from both prices, handles Markdown around
+the question and uses no model inference. The reported £1.10 / £1 difference
+case gives 5p and £1.05, rather than repeating the question.

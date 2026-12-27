@@ -61,3 +61,38 @@ def tagged_preferences(entries):
 
 def takeover_reply(profile, serious=False):
     return HARRY_CLEAN if serious or profile.get("banter") in {"no","mild"} or profile.get("mode")=="supportive" else HARRY
+
+
+def adam_target(author, configured_id="", username="adamtheduke_"):
+    """Prefer an exact account ID; never match the mutable server display name."""
+    if configured_id:
+        return configured_id.isdecimal() and str(getattr(author,"id","")) == configured_id
+    return str(getattr(author,"name","")).casefold() == username.casefold()
+
+
+def adam_signoff(text):
+    """Decorate ordinary prose without changing numbers, source URLs or code."""
+    def decorate(line):
+        if not line.strip() or re.search(r"https?://|^\s*(?:Sources:|\[\d+\]|\|)|`",line,re.I):
+            return line
+        # Decimal points have no following whitespace; do not split £1.10.
+        parts = re.split(r"(?<=[.!?])(?=\s|$)",line)
+        result=[]
+        for part in parts:
+            if not part.strip():
+                result.append(part)
+                continue
+            if END.search(part):
+                result.append(part)
+                continue
+            # Preserve inline Markdown closing delimiters and whitespace.
+            core = part.rstrip()
+            tail = part[len(core):]
+            if not re.search(r"\w",core):
+                result.append(part)
+                continue
+            result.append(core.rstrip(".!?") + ", Okay, Daddy." + tail)
+        return "".join(result)
+    chunks = re.split(r"(```[\s\S]*?(?:```|$))",text)
+    return "".join(chunk if i%2 else "\n".join(decorate(line) for line in chunk.split("\n"))
+                   for i,chunk in enumerate(chunks))
